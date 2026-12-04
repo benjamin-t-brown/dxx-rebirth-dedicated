@@ -47,6 +47,7 @@ COPYRIGHT 1993-1999 PARALLAX SOFTWARE CORPORATION.  ALL RIGHTS RESERVED.
 #include "powerup.h"
 #include "sounds.h"
 #include "multi.h"
+#include "net_smooth.h"
 #include "endlevel.h"
 #include "controls.h"
 #include "text.h"
@@ -3684,6 +3685,8 @@ void show_HUD_names(const d_robot_info_array &Robot_info, grs_canvas &canvas, co
 	auto &Objects = LevelUniqueObjectState.Objects;
 	auto &vcobjptr = Objects.vcptr;
 	auto &vcobjptridx = Objects.vcptridx;
+	if (CGameArg.NetDebugHud)
+		net_smooth_draw_debug_hud(canvas);
 	for (playernum_t pnum = 0;pnum < N_players; ++pnum)
 	{
 		if (pnum == Player_num)
@@ -3726,7 +3729,8 @@ void show_HUD_names(const d_robot_info_array &Robot_info, grs_canvas &canvas, co
 
 		if ((show_name || show_typing || show_indi) && see_object(Robot_info, vcobjptridx, objp))
 		{
-			auto player_point = g3_rotate_point(objp->pos);
+			// The label follows the ship as it is drawn.  Visibility above was tested against the real position.
+			auto player_point = g3_rotate_point(get_smoothed_render_pose(objp).pos);
 			if (player_point.p3_codes == clipping_code::None) //on screen
 			{
 				g3_project_point(player_point);

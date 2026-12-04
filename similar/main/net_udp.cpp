@@ -41,6 +41,7 @@
 #include "game.h"
 #include "gauges.h"
 #include "multi.h"
+#include "net_smooth.h"
 #include "palette.h"
 #include "powerup.h"
 #include "menu.h"
@@ -474,6 +475,9 @@ static void net_udp_send_mdata(int needack, fix64 time);
 static void net_udp_process_mdata(const d_level_shared_robot_info_state &LevelSharedRobotInfoState, std::span<const uint8_t> data, const _sockaddr &sender_addr, bool needack);
 static void net_udp_send_pdata();
 static void net_udp_process_pdata(upid_rspan<upid::pdata> data, const _sockaddr &sender_addr);
+static void net_udp_process_pdata_now(upid_rspan<upid::pdata> data, const _sockaddr &sender_addr);
+static void net_udp_release_delayed_pdata();
+static void net_udp_clear_delayed_pdata();
 static void net_udp_read_pdata_packet(UDP_frame_info *pd);
 static void net_udp_timeout_check(fix64 time);
 static void net_udp_cancel_resync();
@@ -1749,6 +1753,7 @@ void net_udp_init()
 
 	Netgame = {};
 	UDP_MData = {};
+	net_udp_clear_delayed_pdata();
 	net_udp_noloss_init_mdata_queue();
 	UDP_sequence_request_packet UDP_Seq{GetMyNetRanking(), InterfaceUniqueState.PilotName, 0};
 
@@ -1763,6 +1768,7 @@ void net_udp_init()
 
 void net_udp_close()
 {
+	net_udp_clear_delayed_pdata();
 	UDP_Socket = {};
 #ifdef _WIN32
 	WSACleanup();
@@ -1797,6 +1803,7 @@ int dispatch_table::end_current_level(
 #endif
 
 	Network_status = network_state::endlevel; // We are between levels
+	net_udp_clear_delayed_pdata();
 	net_udp_listen();
 	dispatch->send_endlevel_packet();
 
@@ -4980,6 +4987,7 @@ void net_udp_read_sync_packet(const std::span<const uint8_t> data, const _sockad
 
 	get_local_plrobj().type = object_type::OBJ_PLAYER;
 
+	net_udp_clear_delayed_pdata();
 	Network_status = network_state::playing;
 	multi_sort_kill_list();
 }
@@ -5612,6 +5620,7 @@ void net_udp_listen()
 		if (!received)
 			break;
 	}
+	net_udp_release_delayed_pdata();
 }
 
 }
@@ -6257,7 +6266,54 @@ void net_udp_send_pdata()
 	}
 }
 
+/* Position packets held back by -net-sim-lag and -net-sim-jitter.  Jitter is
+ * independent per packet, so the queue is not delivered in arrival order.
+ */
+struct delayed_pdata
+{
+	double release_time;
+	std::array<uint8_t, udp_packet::pdata_v2_size> data;
+	_sockaddr sender_addr;
+};
+
+constexpr std::size_t max_delayed_pdata = 1024;
+std::vector<delayed_pdata> Delayed_pdata;
+
 void net_udp_process_pdata(const upid_rspan<upid::pdata> data, const _sockaddr &sender_addr)
+{
+	if (!net_sim_config().enabled())
+		return net_udp_process_pdata_now(data, sender_addr);
+	const double now = static_cast<double>(timer_query()) / static_cast<double>(F1_0);
+	const auto release = net_sim_schedule(now);
+	if (!release || Delayed_pdata.size() >= max_delayed_pdata)
+		return;
+	delayed_pdata d{*release, {}, sender_addr};
+	std::copy(data.begin(), data.end(), d.data.begin());
+	Delayed_pdata.push_back(std::move(d));
+}
+
+/* Packets still held back belong to the level or game that is ending; drop them
+ * instead of releasing them into the next one.
+ */
+void net_udp_clear_delayed_pdata()
+{
+	Delayed_pdata.clear();
+}
+
+void net_udp_release_delayed_pdata()
+{
+	if (Delayed_pdata.empty())
+		return;
+	const double now = static_cast<double>(timer_query()) / static_cast<double>(F1_0);
+	const auto first_not_due = std::stable_partition(Delayed_pdata.begin(), Delayed_pdata.end(), [now](const delayed_pdata &d) { return d.release_time <= now; });
+	std::vector<delayed_pdata> due(std::make_move_iterator(Delayed_pdata.begin()), std::make_move_iterator(first_not_due));
+	Delayed_pdata.erase(Delayed_pdata.begin(), first_not_due);
+	std::stable_sort(due.begin(), due.end(), [](const delayed_pdata &a, const delayed_pdata &b) { return a.release_time < b.release_time; });
+	for (const auto &d : due)
+		net_udp_process_pdata_now(d.data, d.sender_addr);
+}
+
+void net_udp_process_pdata_now(const upid_rspan<upid::pdata> data, const _sockaddr &sender_addr)
 {
 	if (!(+(Game_mode & GM_NETWORK) && (Network_status == network_state::playing || Network_status == network_state::endlevel)))
 		return;
@@ -6360,6 +6416,10 @@ void net_udp_read_pdata_packet(UDP_frame_info *pd)
 	extract_quaternionpos(Objects.vmptr, vmsegptr, TheirObj, pd->qpp);
 	if (TheirObj->movement_source == object::movement_type::physics)
 		set_thrust_from_velocity(TheirObj);
+	/* The object keeps the authoritative pose, which hit detection and
+	 * muzzle checks use.  The smoother only affects how the ship is drawn.
+	 */
+	net_smooth_on_pdata(TheirPlayernum, TheirObj, pd->sequence, pd->sender_ms);
 }
 
 }

@@ -44,6 +44,7 @@ COPYRIGHT 1993-1999 PARALLAX SOFTWARE CORPORATION.  ALL RIGHTS RESERVED.
 #include "multi_authorize.h"
 #include "multiinternal.h"
 #include "net_udp_v17.h"
+#include "net_smooth.h"
 #include "object.h"
 #include "player.h"
 #include "laser.h"
@@ -1708,6 +1709,7 @@ uint32_t multi_next_position_sequence()
 void multi_reset_position_sequence(const playernum_t pnum)
 {
 	received_position_sequences[pnum] = {};
+	net_smooth_reset_player(pnum);
 }
 
 bool multi_accept_position(const playernum_t pnum, const uint32_t sequence, const ship_position_update update)
@@ -1795,6 +1797,8 @@ static void multi_do_position(object_array &Objects, const playernum_t pnum, con
 
 	if (obj->movement_source == object::movement_type::physics)
 		set_thrust_from_velocity(obj);
+	// A position sent outside the pdata stream is a placement (such as a respawn), not motion to smooth.
+	net_smooth_snap_player(pnum, obj);
 }
 
 static void multi_do_reappear(const playernum_t pnum, const multiplayer_rspan<multiplayer_command_t::MULTI_REAPPEAR> buf)
@@ -3476,6 +3480,8 @@ void multi_prep_level_player(void)
 	// before we begin playing in it.
 
 	// Player_num MUST be set before calling this procedure.
+
+	net_smooth_reset_all();
 
 	// This function must be called before checksuming the Object array,
 	// since the resulting checksum with depend on the value of Player_num

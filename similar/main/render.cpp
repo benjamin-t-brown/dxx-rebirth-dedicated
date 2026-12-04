@@ -40,6 +40,7 @@ COPYRIGHT 1993-1999 PARALLAX SOFTWARE CORPORATION.  ALL RIGHTS RESERVED.
 #include "texmap.h"
 #include "render.h"
 #include "game.h"
+#include "net_smooth.h"
 #include "object.h"
 #include "textures.h"
 #include "segpoint.h"
@@ -694,6 +695,12 @@ static void do_render_object(grs_canvas &canvas, const d_level_unique_light_stat
 		//NOTE LINK TO ABOVE
 		render_object(canvas, LevelUniqueLightState, obj);
 
+	/* Fireballs attached to a smoothed remote ship follow the ship's drawn
+	 * position.  Only the position they are drawn at changes: the offset is
+	 * applied for the duration of the draw, so the fireball's own state, and
+	 * the segment lists that were built from it, are untouched.
+	 */
+	const auto attach_offset{obj->attached_obj == object_none ? vms_vector{} : vm_vec_build_sub(get_smoothed_render_pose(obj).pos, obj->pos)};
 	for (auto n = obj->attached_obj; n != object_none;)
 	{
 		const auto &&o = obj.absolute_sibling(n);
@@ -702,7 +709,10 @@ static void do_render_object(grs_canvas &canvas, const d_level_unique_light_stat
 		Assert(o->flags & OF_ATTACHED);
 		n = o->ctype.expl_info.next_attach;
 
+		const auto saved_pos{o->pos};
+		vm_vec_add2(o->pos, attach_offset);
 		render_object(canvas, LevelUniqueLightState, o);
+		o->pos = saved_pos;
 	}
 }
 }

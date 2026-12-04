@@ -152,6 +152,7 @@ static void InitGameArg()
 {
 	CGameArg.SysMaxFPS = MAXIMUM_FPS;
 	CGameArg.SysRenderZoomAdjustment = 0;
+	CGameArg.NetSmoothMs = 60;
 #if DXX_USE_UDP
 	CGameArg.MplUdpHostAddr = UDP_MANUAL_ADDR_DEFAULT;
 #if DXX_USE_TRACKER
@@ -336,6 +337,16 @@ static void ReadCmdArgs(Inilist &ini, Arglist &&Args)
 
 	// Multiplayer Options
 
+		else if (!d_stricmp(p, "-net-smooth-ms"))
+			CGameArg.NetSmoothMs = arg_integer(pp, end);
+		else if (!d_stricmp(p, "-net-debug-hud"))
+			CGameArg.NetDebugHud = true;
+		else if (!d_stricmp(p, "-net-sim-lag"))
+			CGameArg.NetSimLagMs = arg_integer(pp, end);
+		else if (!d_stricmp(p, "-net-sim-jitter"))
+			CGameArg.NetSimJitterMs = arg_integer(pp, end);
+		else if (!d_stricmp(p, "-net-sim-loss"))
+			CGameArg.NetSimLossPercent = arg_integer(pp, end);
 #if DXX_USE_UDP
 		else if (!d_stricmp(p, "-udp_hostaddr"))
 			CGameArg.MplUdpHostAddr = arg_string(pp, end);

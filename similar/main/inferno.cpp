@@ -235,6 +235,11 @@ static void print_commandline_help()
 	)	\
 	DXX_if_defined_01(DXX_USE_UDP, (	\
 		VERB("\n Multiplayer:\n\n")	\
+		VERB("  -net-smooth-ms <n>            Base time constant (ms) for smoothing remote ships; widened by measured jitter\n\t\t\t\t(default: 60, 0 disables smoothing)\n")	\
+		VERB("  -net-debug-hud                Show remote ship smoothing statistics on the HUD\n")	\
+		VERB("  -net-sim-lag <n>              Delay incoming position packets by <n> ms (testing)\n")	\
+		VERB("  -net-sim-jitter <n>           Vary that delay by up to +/-<n> ms, which can reorder packets (testing)\n")	\
+		VERB("  -net-sim-loss <n>             Drop <n> percent of incoming position packets (testing)\n")	\
 		VERB("  -udp_hostaddr <s>             Use IP address/Hostname <s> for manual game joining\n\t\t\t\t(default: %s)\n", UDP_MANUAL_ADDR_DEFAULT)	\
 		VERB("  -udp_hostport <n>             Use UDP port <n> for manual game joining (default: %hu)\n", UDP_PORT_DEFAULT)	\
 		VERB("  -udp_myport <n>               Set my own UDP port to <n> (default: %hu)\n", UDP_PORT_DEFAULT)	\

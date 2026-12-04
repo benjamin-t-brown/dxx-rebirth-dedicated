@@ -5011,6 +5011,7 @@ class DXXArchive(DXXCommon):
 		RuntimeTest('test-net-udp-authorization-d2x', ('common/unittest/net_udp_authorization.cpp',), descent=2),
 		RuntimeTest('test-net-udp-v17-d1x', ('common/unittest/net_udp_v17.cpp',), descent=1),
 		RuntimeTest('test-net-udp-v17-d2x', ('common/unittest/net_udp_v17.cpp',), descent=2),
+		RuntimeTest('test-net-smooth', ('common/unittest/net_smooth.cpp',)),
 		RuntimeTest('test-ntstring', (
 			'common/unittest/ntstring.cpp',
 			)),
@@ -5409,6 +5410,7 @@ class DXXProgram(DXXCommon):
 'similar/main/mglobal.cpp',
 'similar/main/mission.cpp',
 'similar/main/morph.cpp',
+'similar/main/net_smooth.cpp',
 'similar/main/newdemo.cpp',
 'similar/main/newmenu.cpp',
 'similar/main/object.cpp',

@@ -129,6 +129,13 @@ struct CArg : prohibit_void_ptr<>
 	int SysRenderZoomAdjustment;
 	uint16_t MplUdpHostPort;
 	uint16_t MplUdpMyPort;
+	// Remote ship smoothing; see net_smooth.h.  A smoothing time of 0 disables it.
+	int NetSmoothMs;
+	bool NetDebugHud;
+	// Synthetic impairment of incoming position packets, for testing.
+	int NetSimLagMs;
+	int NetSimJitterMs;
+	int NetSimLossPercent;
 #if DXX_USE_TRACKER
 	uint16_t MplTrackerPort;
 	std::string MplTrackerAddr;

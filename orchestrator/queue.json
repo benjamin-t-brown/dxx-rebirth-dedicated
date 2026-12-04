@@ -1134,10 +1134,189 @@
         "rationale": "6DOF quaternion/fixed-point prediction, FVI wall-clamping, and portal-culling invariants require deep spatial & netcode reasoning."
       },
       "max_attempts": 3,
-      "status": "pending",
-      "attempts": 0,
+      "status": "done",
+      "attempts": 2,
       "blocked_reason": null,
-      "history": []
+      "history": [
+        {
+          "attempt": 1,
+          "started_at": "2026-12-04T23:23:28Z",
+          "finished_at": "2026-12-04T23:36:39Z",
+          "log_dir": "C:\\progs\\dxx-rebirth-dedicated\\orchestrator\\runs\\P1-05\\attempt_1",
+          "implementor": {
+            "runner": "claude",
+            "model": "sonnet",
+            "tier": "smart",
+            "exit_code": 0,
+            "duration_sec": 648.59,
+            "status": "DONE",
+            "summary": "Implemented RemoteShipSmoother and wired it into rendering, lighting, HUD and the debug flags. Both required commands pass with no warnings (check ran 22 test binaries, all \"No errors detected\", including the new 38-case test-net-smooth). Nothing was run in-game: there are no game data files here, and the GUI exes print no -help output. The smoothing, FVI clamping, snap behaviour, flags and HUD are therefore verified only by compilation and the unit tests with a plane-wall mock, not by a real mine or real UDP traffic. scons had to be run from C:\\progs\\msys2\\ucrt64\\bin on this machine.\n\nSmoother core (common/main/net_smooth.h, game-independent, header-only): packets are rejected unless the 16-bit sequence is newer (wrap-safe). Jitter is the RFC 3550 EWMA (gain 1/16) from arrival time vs sender_ms, and tau = clamp(base + 1.5*J, 30, 120 ms). Acceleration comes from consecutive velocity deltas, clamped to 200 u/s^2, and zeroed on stale dt or a jump. The target is dead-reckoned (capped at 0.5 s) through an injected trace functor. On arrival it computes pos_err and a shortest-arc orient_err_q, and hard-snaps on the first packet, a distance over 20 units, or a wall on the prev_render to target path. Each frame it decays pos_err exponentially and SLERPs orient_err_q to identity; render position is FVI-clamped and a clamped error is re-based so it decays from what is drawn. PacketImpairment (lag, jitter, loss, seeded) lives in the same header.\n\nGame glue (similar/main/net_smooth.cpp, added to the D1 and D2 source lists): one smoother per remote player, with FVI as the trace (point trace, ship physics flags). get_smoothed_render_pose(obj) returns the object's own pose for anything non-smoothed. It also falls back to the object pose if the smoother is stale (over 1 s), has drifted more than 20 units from the object, or the pose is outside obj->segnum by more than obj->size (the renderer's own get_seg_masks tolerance), so portal culling still uses the unmodified obj->segnum. It also has the debug HUD.\n\nHooks: net_udp_read_pdata_packet feeds the smoother after extract_quaternionpos, so the object keeps the authoritative pose for hitreg and muzzle checks. MULTI_POSITION snaps the smoother. multi_reset_position_sequence and multi_prep_level_player reset it.\n\nConsumers: draw_polygon_object and draw_cloaked_object, attached fireballs in do_render_object (offset applied only during the draw), HUD reticle labels (projection only; the see_object visibility test still uses the real position), and D2 headlight cone origin, direction and fvi plus the dynamic-light position in lighting.cpp.\n\nCLI: -net-smooth-ms <n> (default 60; 0 disables smoothing), -net-debug-hud, -net-sim-lag, -net-sim-jitter and -net-sim-loss, which affect incoming pdata only. Delayed packets sit in a bounded queue and are released from net_udp_listen, and jitter can reorder them. Reliable traffic is never touched. The flags are added to CArg and the -help text.\n\nTests (common/unittest/net_smooth.cpp, registered as test-net-smooth in SConstruct) cover out-of-order, duplicate and wrap rejection, the jitter EWMA and sender-clock independence, tau clamps, exponential convergence, teleport and wall snaps, FVI clamping, dead-reckoning and acceleration guards, shortest-arc and negated-quaternion handling, and the impairment model.\n\norchestrator/queue.json was already modified before I started and I did not touch it.",
+            "files_changed": [
+              "common/main/net_smooth.h",
+              "similar/main/net_smooth.cpp",
+              "common/unittest/net_smooth.cpp",
+              "SConstruct",
+              "common/include/args.h",
+              "similar/misc/args.cpp",
+              "similar/main/inferno.cpp",
+              "similar/main/net_udp.cpp",
+              "similar/main/multi.cpp",
+              "similar/main/object.cpp",
+              "similar/main/render.cpp",
+              "similar/main/gauges.cpp",
+              "similar/main/lighting.cpp"
+            ],
+            "checks_run": [
+              {
+                "command": "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0",
+                "passed": true,
+                "notes": "D1X and D2X build with exit 0 and no compiler warnings in the final run. Run with PATH including C:\\progs\\msys2\\ucrt64\\bin."
+              },
+              {
+                "command": "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0 register_runtime_test_link_targets=1 check",
+                "passed": true,
+                "notes": "Exit 0 with 0 warnings. All 22 test binaries report 'No errors detected', including the new test-net-smooth with 38 cases."
+              }
+            ],
+            "blocked_reason": null,
+            "error": null
+          },
+          "reviewer": {
+            "runner": "claude",
+            "model": "sonnet",
+            "tier": "smart",
+            "exit_code": 0,
+            "duration_sec": 141.97,
+            "verdict": "REQUEST_CHANGES",
+            "summary": "Both verification commands pass: the D1X/D2X build exits 0 (up to date, no warnings) and `check` exits 0, with test-net-smooth running 38 cases and reporting no errors. The core smoother is well built and I confirmed its rotation conventions against the game's own matrix code. I found one major bug: a remote ship can silently lose smoothing for a long stretch, because a position snap on a fresh smoother seeds its sequence number with 0 and a 16-bit compare then rejects real pdata. Beyond that, nothing was exercised in a real game or over real UDP.",
+            "acceptance_checks": [
+              {
+                "criterion": "RemoteShipSmoother smoothly decays position and quaternion orientation errors with a jitter-adaptive exponential time constant",
+                "passed": true,
+                "evidence": "common/main/net_smooth.h has an RFC 3550 jitter EWMA (gain 1/16), tau = clamp(base + 1.5*J, 30, 120 ms), pos_err = prev_render - new_target, orient_err = shortest_arc(prev_q * conj(target_q)), and per-frame exp decay plus SLERP to identity. Tests error_decays_exponentially, orientation_error_converges_exponentially, jitter_widens_the_time_constant and tau_is_adaptive_and_clamped pass. Caveat: the sequence-seeding bug in the issues list can leave a smoother inert after a position snap."
+              },
+              {
+                "criterion": "Large teleports and wall-crossing discrepancies snap immediately; render_pos is FVI-clamped inside valid mine space",
+                "passed": true,
+                "evidence": "on_packet snaps on a first packet, on a position error over 20 units, and when the trace from prev_render to the target hits a wall. update() traces the drawn position through FVI and re-bases the error if it was clamped. trace_level in similar/main/net_smooth.cpp wraps find_vector_intersection with a null object state, so ships are only tested against walls, and handles BadP0. Tests teleport_snaps, wall_between_drawn_pose_and_target_snaps, drawn_position_never_enters_a_wall and error_that_would_push_the_drawn_pose_through_a_wall_is_clamped pass, using a plane-wall mock rather than a real mine."
+              },
+              {
+                "criterion": "Renderer, cloaked ships, fireballs, HUD reticle labels and D2 headlights all read the unified smoothed pose without portal-culling pop-out",
+                "passed": true,
+                "evidence": "get_smoothed_render_pose is used in object.cpp (draw_polygon_object and draw_cloaked_object), render.cpp (attached fireballs, offset applied only during the draw), gauges.cpp (label projection; see_object still uses the real position) and lighting.cpp (headlight origin, direction, fvi and dynamic-light position). It falls back to the object's own pose if the smoother is stale (over 1 s), has drifted more than 20 units, or the pose is outside obj.segnum by more than obj.size, and it returns the pose's own segnum, so portal culling stays valid. Authoritative obj->pos and orient are untouched, so hitreg and muzzle checks are unaffected. This is code-reading only; there was no in-game test."
+              },
+              {
+                "criterion": "-net-sim-lag/-jitter/-loss and -net-debug-hud flags work cleanly",
+                "passed": true,
+                "evidence": "The flags are in CArg (args.h), parsed in args.cpp and listed in -help (inferno.cpp). Impairment applies only to incoming pdata, with a bounded 1024-entry delay queue released from net_udp_listen; jitter can reorder packets. The impairment model is unit tested, and the HUD draws from show_HUD_names. Nothing was run against live traffic; the implementor says no game data was available."
+              },
+              {
+                "criterion": "Boost.Test unit tests verify smoother math, convergence, snap guards and out-of-order handling; D1X, D2X and all tests pass",
+                "passed": true,
+                "evidence": "Ran `scons ... sdl2=1 lto=0` (EXIT 0, up to date) and `scons ... register_runtime_test_link_targets=1 check` (EXIT 0, no warnings). build/common/test-net-smooth ran 38 cases with 'No errors detected'. The test list covers out-of-order, duplicate and wrap rejection, EWMA, convergence, teleport and wall snaps, shortest-arc SLERP and negated quaternions. The check log shows 21 'No errors detected' lines, not the 22 binaries the implementor reported; scons exited 0."
+              }
+            ],
+            "issues": [
+              {
+                "severity": "major",
+                "file": "similar/main/net_smooth.cpp",
+                "description": "net_smooth_snap_player (called from multi_do_position for MULTI_POSITION) on a smoother that is not yet initialized, such as right after net_smooth_reset_all at level start or after multi_reset_position_sequence, snaps with sequence = s.latest_sequence(), which is 0. snap() then marks the smoother initialized with last_sequence 0. The next real pdata is gated by sequence_is_newer(seq16, 0), which rejects any 16-bit sequence in [32768, 65535], and the sender's counter is a process-wide static that keeps growing across levels. The smoother therefore rejects every packet until the low 16 bits wrap, up to about 32k packets or roughly 18 minutes at 30 Hz. During that time the ship falls back to the raw object pose after 1 s, so smoothing is silently lost. The path is reachable in practice because multi_send_position is called at level start and on join. No unit test covers snap-before-first-packet.",
+                "required_fix": "Do not seed a fresh smoother with a fabricated sequence. Either add an explicit 'sequence unknown' state (for example a bool in RemoteShipSmoother) so the first subsequent on_packet is accepted regardless of sequence, or have net_smooth_snap_player leave an uninitialized smoother uninitialized. Alternatively pass the real MULTI_POSITION sequence (truncated to 16 bits) into the snap. Add a unit test that does snap() on a fresh smoother and then feeds on_packet with sequence 40000 and expects it accepted."
+              },
+              {
+                "severity": "minor",
+                "file": "similar/main/net_udp.cpp",
+                "description": "The -net-sim delayed pdata queue (Delayed_pdata) is never cleared on level change, disconnect or game end. Packets held back can be released after the state they belong to has changed. net_udp_process_pdata_now's status and sender-address checks limit the effect, and it only matters when the testing flags are on.",
+                "required_fix": "Clear Delayed_pdata when the netgame ends or the level resets, for example alongside net_smooth_reset_all or the existing UDP state reset."
+              }
+            ],
+            "blocked_reason": null,
+            "error": null
+          }
+        },
+        {
+          "attempt": 2,
+          "started_at": "2026-12-04T23:36:39Z",
+          "finished_at": "2026-12-04T23:38:58Z",
+          "log_dir": "C:\\progs\\dxx-rebirth-dedicated\\orchestrator\\runs\\P1-05\\attempt_2",
+          "implementor": {
+            "runner": "claude",
+            "model": "sonnet",
+            "tier": "smart",
+            "exit_code": 0,
+            "duration_sec": 82.8,
+            "status": "DONE",
+            "summary": "Fixed the two reviewer findings from attempt 1. Both required commands pass. Nothing was run in a real game, because there are no game data files here. The fixes are checked only by compilation and the unit tests.\n\n1. **Major (sequence poisoning):** `net_smooth_snap_player` (the MULTI_POSITION path) used to seed a fresh smoother with `last_sequence = 0`. That made `sequence_is_newer` reject real pdata with sequences in 32768..65535, which could silently disable smoothing for up to about 18 minutes.\n   - `RemoteShipSmoother` now has a `sequence_known` flag, set only when a real pdata sample is adopted.\n   - `snap()` has a new `sample_has_sequence` parameter, default true. When false, it keeps the prior `last_sequence` and `sequence_known`, so a fresh smoother stays \"sequence unknown\".\n   - `on_packet` only enforces ordering when `sequence_known` is true, so the first pdata after a position snap is accepted whatever its sequence.\n   - `net_smooth_snap_player` now calls `snap(..., false)`.\n   - Two new tests were added: a snap on a fresh smoother followed by sequence 40000 is accepted (and older sequences are then rejected), and a sequence-less snap keeps existing ordering.\n2. **Minor (stale delayed pdata):** Added `net_udp_clear_delayed_pdata()`, which empties the `-net-sim-*` queue. It is called in `net_udp_init`, `net_udp_close`, at the start of the between-levels state, and just before `Network_status` becomes `playing`.\n\nTest counts: `test-net-smooth` now runs 40 cases (was 38) with no errors, and all other test binaries report no errors. I did not touch `orchestrator/queue.json` and made no commits.\n\nRun notes: scons only works here with `C:\\progs\\msys2\\ucrt64\\bin` first on PATH. The `check` command's `$LASTEXITCODE` was lost to the output pipeline, so I took the result from scons ending with \"done building targets\" and no errors.",
+            "files_changed": [
+              "common/main/net_smooth.h",
+              "similar/main/net_smooth.cpp",
+              "similar/main/net_udp.cpp",
+              "common/unittest/net_smooth.cpp"
+            ],
+            "checks_run": [
+              {
+                "command": "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0",
+                "passed": true,
+                "notes": "D1X and D2X rebuilt and linked, exit 0, no compiler warnings seen. PATH needed C:\\progs\\msys2\\ucrt64\\bin."
+              },
+              {
+                "command": "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0 register_runtime_test_link_targets=1 check",
+                "passed": true,
+                "notes": "All test binaries report 'No errors detected', including test-net-smooth with 40 cases. scons finished with 'done building targets'; the exit code was not captured through the output pipeline."
+              }
+            ],
+            "blocked_reason": null,
+            "error": null
+          },
+          "reviewer": {
+            "runner": "claude",
+            "model": "sonnet",
+            "tier": "smart",
+            "exit_code": 0,
+            "duration_sec": 55.86,
+            "verdict": "APPROVE",
+            "summary": "Both verification commands pass: the D1X/D2X build is up to date with no warnings, and the `check` run exits 0 with 'No errors detected' for every test binary. No game was run, since there are no data files here, so the render, HUD, headlight and CLI-flag behaviour is verified only by code reading plus compilation and the unit tests. The attempt-1 findings are fixed in the code. The sequence-poisoning bug is gone: a position snap now leaves `sequence_known` false, so the first real pdata packet is accepted whatever its sequence, and ordering is enforced only after a pdata packet has set it. Delayed `-net-sim-*` packets are now cleared on init, close, level end and sync. The smoother only changes how a remote ship is drawn. The object keeps the authoritative pose, so victim hitreg, MULTI_FIRE muzzle checks and portal culling are unaffected. I found no critical or major issues.",
+            "acceptance_checks": [
+              {
+                "criterion": "RemoteShipSmoother smoothly decays position and quaternion orientation errors with jitter-adaptive exponential time constant",
+                "passed": true,
+                "evidence": "common/main/net_smooth.h: `on_packet` computes pos_err and a shortest-arc orient_err. `update` applies exp(-dt/tau) to the position error and a slerp toward identity to the orientation error. tau = clamp(base + 1.5*jitter, 30, 120 ms). Jitter is the RFC 3550 EWMA (gain 1/16) over arrival and sender_ms deltas, and acceleration is clamped and zeroed on stale dt or a jump. Unit tests cover these: error_decays_exponentially, orientation_error_converges_exponentially, rfc3550_ewma, tau_is_adaptive_and_clamped, acceleration_* and slerp_*."
+              },
+              {
+                "criterion": "Large teleports and wall-crossing discrepancies snap immediately; render_pos is FVI-clamped inside valid mine space",
+                "passed": true,
+                "evidence": "`on_packet` snaps when |pos_err| > teleport_distance (20 units), on the first packet, or when the trace from the previous render position to the new target hits a wall. `update` re-traces the render position from the target and clamps it on a hit. Game glue `trace_level` in similar/main/net_smooth.cpp uses `find_vector_intersection`, backs off 1/32 unit from the hit, and treats a bad start point as a hit. Tests: teleport_snaps, wall_between_drawn_pose_and_target_snaps, drawn_position_never_enters_a_wall, error_that_would_push_the_drawn_pose_through_a_wall_is_clamped."
+              },
+              {
+                "criterion": "Renderer, cloaked ships, fireballs, HUD reticle labels and D2 headlights all read the unified smoothed render pose without portal-culling pop-out",
+                "passed": true,
+                "evidence": "`get_smoothed_render_pose` is used in object.cpp (draw_polygon_object and draw_cloaked_object), render.cpp (attached-fireball offset applied temporarily and restored), gauges.cpp show_HUD_names, and lighting.cpp (apply_light, set_dynamic_light, compute_headlight_light_on_object). It falls back to the object's own pose when smoothing is off, the player is not playing, the smoother has timed out, or it has drifted more than 20 units. If the smoothed segment differs from obj.segnum, it falls back unless the pose is within the object's size of obj.segnum (`get_seg_masks`), so the ship is not drawn outside the segment that portal culling kept."
+              },
+              {
+                "criterion": "Synthetic network impairment flags (-net-sim-lag/-jitter/-loss) and -net-debug-hud work cleanly",
+                "passed": true,
+                "evidence": "Flags are parsed in args.cpp, listed in the help text in inferno.cpp and stored in args.h. `PacketImpairment` gives deterministic loss, lag and jitter, and jitter can reorder packets. `net_udp_process_pdata` queues impaired packets in a bounded queue (1024) and `net_udp_listen` releases them in release-time order. The copy is safe because the pdata span has a fixed size. Stale delayed packets are cleared in net_udp_init, net_udp_close, level end and the sync packet. -net-debug-hud draws per-player jitter, tau, error and counters from `show_HUD_names`. Unit tests cover the impairment class, including smoother_survives_an_impaired_stream."
+              },
+              {
+                "criterion": "Boost.Test unit tests verify smoother math, convergence, snap guards and out-of-order handling; D1X, D2X and all tests pass",
+                "passed": true,
+                "evidence": "common/unittest/net_smooth.cpp has 40 BOOST_AUTO_TEST_CASE entries, including out_of_order_and_duplicates_are_rejected, sequence_wraps, the new snap_before_first_packet_accepts_any_sequence and snap_without_sequence_keeps_existing_ordering, error_across_the_seam_is_the_short_arc, and the slerp tests. Command 1 (`scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0`) printed 'scons: `.' is up to date' with 0 warnings, exit 0. Command 2 (the same line plus `register_runtime_test_link_targets=1 check`) exited 0, every test binary reported 'No errors detected', and scons ended with 'done building targets'. test-net-smooth is registered in SConstruct and net_smooth.cpp is in the program sources."
+              }
+            ],
+            "issues": [
+              {
+                "severity": "minor",
+                "file": "similar/main/render.cpp",
+                "description": "The attached-fireball path temporarily mutates o->pos for the draw and restores it afterwards. This is safe in the single-threaded renderer, but it is fragile if render_object ever throws or early-returns inside that window.",
+                "required_fix": "Optional: use an RAII guard or pass the offset into render_object instead of mutating object state. No change is required for approval."
+              }
+            ],
+            "blocked_reason": null,
+            "error": null
+          }
+        }
+      ],
+      "total_duration_sec": 929.66
     }
   ]
 }

@@ -1364,8 +1364,10 @@ static bool seismic_disturbance_active()
 	if (level_shake_duration < 1)
 		return false;
 
-	if (LevelUniqueSeismicState.Seismic_disturbance_end_time && LevelUniqueSeismicState.Seismic_disturbance_end_time < GameTime64)
+	if (LevelUniqueSeismicState.Seismic_disturbance_end_time > GameTime64)
 		return true;
+	if (+(Game_mode & GM_NETWORK) && !multi_i_am_master())
+		return false;
 
 	bool rval;
 	rval =  (2 * fixmul(d_rand(), LevelSharedSeismicState.Level_shake_frequency)) < FrameTime;

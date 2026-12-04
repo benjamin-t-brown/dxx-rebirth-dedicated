@@ -86,6 +86,7 @@ enum class volatile_wall_result : int8_t
 #endif
 };
 #if DXX_BUILD_DESCENT == 2
+bool is_builtin_final_boss(const robot_info &);
 window_event_result do_final_boss_frame(void);
 void do_final_boss_hacks(void);
 volatile_wall_result check_volatile_wall(vmobjptridx_t obj, const unique_side &seg);

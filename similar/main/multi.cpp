@@ -41,6 +41,7 @@ COPYRIGHT 1993-1999 PARALLAX SOFTWARE CORPORATION.  ALL RIGHTS RESERVED.
 #include "strutil.h"
 #include "game.h"
 #include "multi.h"
+#include "multi_authorize.h"
 #include "multiinternal.h"
 #include "object.h"
 #include "player.h"
@@ -63,6 +64,7 @@ COPYRIGHT 1993-1999 PARALLAX SOFTWARE CORPORATION.  ALL RIGHTS RESERVED.
 #include "timer.h"
 #include "digi.h"
 #include "sounds.h"
+#include "scores.h"
 #include "kconfig.h"
 #include "hudmsg.h"
 #include "newdemo.h"
@@ -370,14 +372,6 @@ per_player_array<std::array<bitmap_index, N_PLAYER_SHIP_TEXTURES>> multi_player_
 // Globals for protocol-bound Refuse-functions
 char RefuseThisPlayer=0,WaitForRefuseAnswer=0,RefuseTeam,RefusePlayerName[12];
 fix64 RefuseTimeLimit{0};
-
-namespace {
-constexpr int message_length[] = {
-#define define_message_length(NAME,SIZE)	(SIZE),
-	for_each_multiplayer_command(define_message_length)
-};
-
-}
 
 }
 
@@ -1223,57 +1217,32 @@ void multi_define_macro(const int key)
 
 namespace {
 
-static void multi_message_feedback(void)
+static void multi_message_feedback()
 {
-	char *colon;
-	int found{0};
-	char feedback_result[200];
-
-	if (!(!(colon = strstr(Network_message.data(), ": ")) || colon == Network_message.data() || colon - Network_message.data() > CALLSIGN_LEN))
+	const auto addressee = multi_chat_addressee(Network_message.data());
+	if (addressee.empty())
+		return;
+	const auto recipients = multi_chat_recipients(addressee, Player_num);
+	std::string feedback{TXT_MESSAGE_SENT_TO};
+	feedback += ' ';
+	if (recipients.none())
+		feedback += TXT_NOBODY;
+	else
 	{
-		std::size_t feedlen = snprintf(feedback_result, sizeof(feedback_result), "%s ", TXT_MESSAGE_SENT_TO);
-		if (+(Game_mode & GM_TEAM))
+		unsigned found = 0;
+		for (unsigned i = 0; i < N_players; ++i)
 		{
-			if (const auto o = Netgame.team_name.valid_index(Network_message[0u] - '1'))
-			{
-				snprintf(feedback_result + feedlen, sizeof(feedback_result) - feedlen, "%s '%s'", TXT_TEAM, Netgame.team_name[*o].operator const char *());
-				found = 1;
-			}
-			range_for (auto &i, Netgame.team_name)
-			{
-				if (!d_strnicmp(i, Network_message.data(), colon - Network_message.data()))
-				{
-					const char *comma = found ? ", " : "";
-					found++;
-					const char *newline = (!(found % 4)) ? "\n" : "";
-					size_t l = strlen(feedback_result);
-					snprintf(feedback_result + l, sizeof(feedback_result) - l, "%s%s%s '%s'", comma, newline, TXT_TEAM, static_cast<const char *>(i));
-				}
-			}
+			if (!recipients[i])
+				continue;
+			if (found)
+				feedback += found % 4 ? ", " : ",\n";
+			feedback += static_cast<const char *>(vcplayerptr(i)->callsign);
+			++found;
 		}
-		const player *const local_player = &get_local_player();
-		range_for (auto &i, partial_const_range(Players, N_players))
-		{
-			if (&i != local_player && i.connected != player_connection_status::disconnected && !d_strnicmp(static_cast<const char *>(i.callsign), Network_message.data(), colon - Network_message.data()))
-			{
-				const char *comma = found ? ", " : "";
-				found++;
-				const char *newline = (!(found % 4)) ? "\n" : "";
-				size_t l = strlen(feedback_result);
-				snprintf(feedback_result + l, sizeof(feedback_result) - l, "%s%s%s", comma, newline, static_cast<const char *>(i.callsign));
-			}
-		}
-		if (!found)
-			strcat(feedback_result, TXT_NOBODY);
-		else
-			strcat(feedback_result, ".");
-
-		digi_play_sample(sound_effect::SOUND_HUD_MESSAGE, F1_0);
-
-		Assert(strlen(feedback_result) < 200);
-
-		HUD_init_message_literal(HM_MULTI, feedback_result);
+		feedback += '.';
 	}
+	digi_play_sample(sound_effect::SOUND_HUD_MESSAGE, F1_0);
+	HUD_init_message_literal(HM_MULTI, feedback);
 }
 
 }
@@ -1687,44 +1656,31 @@ static void multi_do_fire(fvmobjptridx &vmobjptridx, const playernum_t pnum, con
 	}
 }
 
+}
+
+std::bitset<MAX_PLAYERS> multi_chat_recipients(const std::string_view addressee, const playernum_t origin)
+{
+	std::array<std::string_view, MAX_PLAYERS> callsigns{};
+	for (unsigned i = 0; i < N_players; ++i)
+		if (i != origin && vcplayerptr(i)->connected == player_connection_status::playing)
+			callsigns[i] = static_cast<const char *>(vcplayerptr(i)->callsign);
+	std::optional<std::array<std::string_view, 2>> teams;
+	if (+(Game_mode & GM_TEAM))
+		teams = std::array<std::string_view, 2>{{
+			static_cast<const char *>(Netgame.team_name[team_number::blue]),
+			static_cast<const char *>(Netgame.team_name[team_number::red]),
+		}};
+	return multi_chat_resolve(addressee, callsigns, teams, Netgame.team_vector);
+}
+
+namespace {
+
 static void multi_do_message(const playernum_t pnum, const multiplayer_rspan<multiplayer_command_t::MULTI_MESSAGE> cbuf)
 {
 	std::array<char, MAX_MESSAGE_LEN + 1> message;
 	copy_multiplayer_display_text(cbuf.subspan<2>(), message);
-	const auto buf = message.data();
-	const char *colon;
-	const char *msgstart;
-	if (((colon = strstr(buf, ": ")) == NULL) || (colon - buf < 1) || (colon - buf > CALLSIGN_LEN))
-	{
-		msgstart = buf;
-	}
-	else
-	{
-		/* if
-		 * - it is addressed to me by name OR
-		 * - team mode is active AND one of:
-		 *	- it is addressed to the number of my team OR
-		 *	- it is addressed to the name of my team
-		 *
-		 * then show it.  Otherwise, hide it.
-		 */
-		if ( (!d_strnicmp(static_cast<const char *>(get_local_player().callsign), buf, colon - buf)) ||
-			(+(Game_mode & GM_TEAM) && ({
-				const auto local_player_team = multi_get_team_from_player(Netgame, Player_num);
-				(buf + 1 == colon && ({
-					/* The length is correct, so this might or might not be a team number. */
-					const auto o = Netgame.team_name.valid_index(buf[0] - '1');
-					o && local_player_team == *o;
-					})
-				) ||
-				!d_strnicmp(Netgame.team_name[local_player_team], buf, colon - buf);
-			})))
-		{
-			msgstart = colon + 2;
-		}
-		else
-			return;
-	}
+	const auto addressee = multi_chat_addressee(message.data());
+	const auto msgstart = message.data() + (addressee.empty() ? 0 : addressee.size() + 2);
 	const auto color{get_player_or_team_color(Netgame, Game_mode, pnum)};
 	char xrgb = BM_XRGB(player_rgb[color].r,player_rgb[color].g,player_rgb[color].b);
 	digi_play_sample(sound_effect::SOUND_HUD_MESSAGE, F1_0);
@@ -1955,6 +1911,11 @@ static void multi_do_controlcen_destroy(const d_robot_info_array &Robot_info, fi
 
 	if (LevelUniqueControlCenterState.Control_center_destroyed != 1)
 	{
+		if (who == Player_num && objnum != object_none)
+		{
+			auto &vmobjptr = LevelUniqueObjectState.Objects.vmptr;
+			add_points_to_score(get_local_plrobj().ctype.player_info, CONTROL_CEN_SCORE, Game_mode);
+		}
 		if (const auto player = vcplayerptr.check_untrusted(who); player && who < N_players && who != Player_num) {
 			HUD_init_message(HM_MULTI, "%s %s", static_cast<const char *>((*player)->callsign), TXT_HAS_DEST_CONTROL);
 		}
@@ -2042,7 +2003,8 @@ void multi_disconnect_player(const playernum_t pnum)
 	if (vcplayerptr(pnum)->connected == player_connection_status::disconnected)
 		return;
 
-	if (vcplayerptr(pnum)->connected == player_connection_status::playing)
+	const auto was_playing = vcplayerptr(pnum)->connected == player_connection_status::playing;
+	if (was_playing)
 	{
 		digi_play_sample( sound_effect::SOUND_HUD_MESSAGE, F1_0 );
 		HUD_init_message(HM_MULTI,  "%s %s", static_cast<const char *>(vcplayerptr(pnum)->callsign), TXT_HAS_LEFT_THE_GAME);
@@ -2058,19 +2020,18 @@ void multi_disconnect_player(const playernum_t pnum)
 		if (Newdemo_state == ND_STATE_RECORDING)
 			newdemo_record_multi_disconnect(pnum);
 
-		// Bounty target left - select a new one
-		if(+(Game_mode & GM_BOUNTY) && pnum == Bounty_target && multi_i_am_master())
-		{
-			update_bounty_target();
-			/* Send this new data */
-			multi_send_bounty();
-		}
 	}
 
 	vmplayerptr(pnum)->connected = player_connection_status::disconnected;
 	Netgame.players[pnum].connected = player_connection_status::disconnected;
 
 	multi::dispatch->disconnect_player(pnum);
+
+	if (was_playing && +(Game_mode & GM_BOUNTY) && pnum == Bounty_target && multi_i_am_master())
+	{
+		update_bounty_target();
+		multi_send_bounty();
+	}
 
 	if (pnum == multi_who_is_master()) // Host has left - Quit game!
 	{
@@ -2491,56 +2452,14 @@ static void multi_reset_object_texture(object_base &objp)
 	}
 }
 
-static std::optional<multiplayer_command_t> build_multiplayer_command_from_untrusted(const uint8_t type)
-{
-	switch (type)
-	{
-#define multiplayer_case(NAME, LENGTH)	\
-		case static_cast<uint8_t>(multiplayer_command_t::NAME):
-			for_each_multiplayer_command(multiplayer_case);
-			return static_cast<multiplayer_command_t>(type);
-#undef multiplayer_case
-		default:
-			return std::nullopt;
-	}
 }
 
-}
-
-void multi_process_bigdata(const d_level_shared_robot_info_state &LevelSharedRobotInfoState, const playernum_t pnum, const std::span<const uint8_t> buf)
+void multi_process_bigdata(const d_level_shared_robot_info_state &LevelSharedRobotInfoState, const playernum_t pnum, std::span<const uint8_t> buf)
 {
 	if (pnum >= N_players || pnum == Player_num || !vcplayerptr.check_untrusted(pnum))
 		return;
-	// Takes a bunch of messages, check them for validity,
-	// and pass them to multi_process_data.
-
-	uint_fast32_t bytes_processed{0};
-
-	while (bytes_processed < buf.size())
-	{
-		const uint_fast32_t type = buf[bytes_processed];
-
-		if (type >= std::size(message_length))
-		{
-			con_printf(CON_DEBUG, "multi_process_bigdata: Invalid packet type %" PRIuFAST32 "!", type);
-			return;
-		}
-		const auto mtype = build_multiplayer_command_from_untrusted(type);
-		if (!mtype)
-			return;
-		const uint_fast32_t sub_len = message_length[type];
-
-		Assert(sub_len > 0);
-
-		if (bytes_processed + sub_len > buf.size())
-		{
-			con_printf(CON_DEBUG, "multi_process_bigdata: packet type %" PRIuFAST32 " too short (%" PRIuFAST32 " > %" DXX_PRI_size_type ")!", type, bytes_processed + sub_len, buf.size());
-			return;
-		}
-
-		multi_process_data(LevelSharedRobotInfoState, pnum, buf.subspan(bytes_processed, sub_len), *mtype);
-		bytes_processed += sub_len;
-	}
+	while (const auto command = read_multiplayer_command(buf))
+		multi_process_data(LevelSharedRobotInfoState, pnum, command->bytes, command->type);
 }
 
 //
@@ -2929,7 +2848,7 @@ void multi_send_decloak()
 
 namespace dsx {
 
-void multi_send_door_open(const vcsegidx_t segnum, const sidenum_t side, const wall_flags flag)
+multi_command<multiplayer_command_t::MULTI_DOOR_OPEN> multi_build_door_open(const vcsegidx_t segnum, const sidenum_t side, const wall_flags flag)
 {
 	multi_command<multiplayer_command_t::MULTI_DOOR_OPEN> multibuf;
 	// When we open a door make sure everyone else opens that door
@@ -2940,25 +2859,13 @@ void multi_send_door_open(const vcsegidx_t segnum, const sidenum_t side, const w
 #elif DXX_BUILD_DESCENT == 2
 	multibuf[4] = underlying_value(flag);
 #endif
-	multi_send_data(multibuf, multiplayer_data_priority::_2);
+	return multibuf;
 }
 
-#if DXX_BUILD_DESCENT == 2
-void multi_send_door_open_specific(const playernum_t pnum, const vcsegidx_t segnum, const sidenum_t side, const wall_flags flag)
+void multi_send_door_open(const vcsegidx_t segnum, const sidenum_t side, const wall_flags flag)
 {
-	// For sending doors only to a specific person (usually when they're joining)
-
-	Assert (Game_mode & GM_NETWORK);
-	//   Assert (pnum>-1 && pnum<N_players);
-
-	multi_command<multiplayer_command_t::MULTI_DOOR_OPEN> multibuf;
-	PUT_INTEL_SEGNUM(&multibuf[1], segnum);
-	multibuf[3] = static_cast<int8_t>(side);
-	multibuf[4] = underlying_value(flag);
-
-	multi_send_data_direct(multibuf, pnum, 2);
+	multi_send_data(multi_build_door_open(segnum, side, flag), multiplayer_data_priority::_2);
 }
-#endif
 
 }
 
@@ -3140,7 +3047,7 @@ void multi_send_effect_blowup(const vcsegidx_t segnum, const sidenum_t side, con
 }
 #endif
 
-void multi_send_hostage_door_status(const vcwallptridx_t w)
+multi_command<multiplayer_command_t::MULTI_HOSTAGE_DOOR> multi_build_hostage_door_status(const vcwallptridx_t w)
 {
 	// Tell the other player what the hit point status of a hostage door
 	// should be
@@ -3155,7 +3062,7 @@ void multi_send_hostage_door_status(const vcwallptridx_t w)
 	count += 2;
 	PUT_INTEL_INT(&multibuf[count], w->hps);  count += 4;
 
-	multi_send_data(multibuf, multiplayer_data_priority::_0);
+	return multibuf;
 }
 
 }
@@ -4030,24 +3937,14 @@ static void multi_do_stolen_items(d_thief_unique_state &ThiefUniqueState, const 
 
 }
 
-void multi_send_wall_status_specific(const playernum_t pnum, wallnum_t wallnum, uint8_t type, const wall_flags flags, const wall_state state)
+multi_command<multiplayer_command_t::MULTI_WALL_STATUS> multi_build_wall_status(const wallnum_t wallnum, const uint8_t type, const wall_flags flags, const wall_state state)
 {
-	// Send wall states a specific rejoining player
-
-	std::size_t count{0};
-
-	Assert (Game_mode & GM_NETWORK);
-	//Assert (pnum>-1 && pnum<N_players);
-
-	count++;
 	multi_command<multiplayer_command_t::MULTI_WALL_STATUS> multibuf;
-	PUT_INTEL_SHORT(&multibuf[count], static_cast<uint16_t>(wallnum));
-	count+=2;
-	multibuf[count]=type;                 count++;
-	multibuf[count] = underlying_value(flags); count++;
-	multibuf[count] = underlying_value(state); count++;
-
-	multi_send_data_direct(multibuf, pnum, 2);
+	PUT_INTEL_SHORT(&multibuf[1], underlying_value(wallnum));
+	multibuf[3] = type;
+	multibuf[4] = underlying_value(flags);
+	multibuf[5] = underlying_value(state);
+	return multibuf;
 }
 
 namespace {
@@ -4196,12 +4093,9 @@ static void multi_do_seismic(multiplayer_rspan<multiplayer_command_t::MULTI_SEIS
 
 }
 
-void multi_send_light_specific (const playernum_t pnum, const vcsegptridx_t segnum, const sidemask_t val)
+multi_command<multiplayer_command_t::MULTI_LIGHT> multi_build_light(const vcsegptridx_t segnum, const sidemask_t val)
 {
 	std::size_t count{1};
-
-	Assert (Game_mode & GM_NETWORK);
-	//  Assert (pnum>-1 && pnum<N_players);
 
 	multi_command<multiplayer_command_t::MULTI_LIGHT> multibuf;
 	PUT_INTEL_SEGNUM(&multibuf[count], segnum);
@@ -4213,7 +4107,7 @@ void multi_send_light_specific (const playernum_t pnum, const vcsegptridx_t segn
 		PUT_INTEL_SHORT(&multibuf[count], static_cast<uint16_t>(i.tmap_num2));
 		count+=2;
 	}
-	multi_send_data_direct(multibuf, pnum, 2);
+	return multibuf;
 }
 
 namespace {
@@ -4645,6 +4539,11 @@ static void multi_do_drop_flag(const playernum_t pnum, const multiplayer_rspan<m
 }
 #endif
 
+netflag_flag multi_get_allowed_fire_items(const netgame_info &game)
+{
+	return game.AllowedItems | map_granted_flags_to_netflag(game.SpawnGrantedItems);
+}
+
 netflag_flag multi_powerup_is_allowed(const powerup_type_t id, const netflag_flag AllowedItems)
 {
 	return multi_powerup_is_allowed(id, AllowedItems, map_granted_flags_to_netflag(Netgame.SpawnGrantedItems));
@@ -4764,13 +4663,13 @@ static void multi_do_finish_game()
 
 }
 
-void multi_send_trigger_specific(const playernum_t pnum, const trgnum_t trig)
+multi_command<multiplayer_command_t::MULTI_START_TRIGGER> multi_build_start_trigger(const trgnum_t trig)
 {
 	multi_command<multiplayer_command_t::MULTI_START_TRIGGER> multibuf;
 	static_assert(sizeof(trgnum_t) == sizeof(uint8_t), "trigger number could be truncated");
 	multibuf[1] = static_cast<uint8_t>(trig);
 
-	multi_send_data_direct(multibuf, pnum, 2);
+	return multibuf;
 }
 
 namespace {

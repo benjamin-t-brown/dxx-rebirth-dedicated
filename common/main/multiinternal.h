@@ -187,6 +187,15 @@ using multiplayer_rspan = std::span<const uint8_t, command_length<C>>;
 
 namespace dsx {
 
+multi_command<multiplayer_command_t::MULTI_DOOR_OPEN> multi_build_door_open(vcsegidx_t, sidenum_t, wall_flags);
+multi_command<multiplayer_command_t::MULTI_HOSTAGE_DOOR> multi_build_hostage_door_status(vcwallptridx_t);
+#if DXX_BUILD_DESCENT == 2
+multi_command<multiplayer_command_t::MULTI_WALL_STATUS> multi_build_wall_status(wallnum_t, uint8_t, wall_flags, wall_state);
+multi_command<multiplayer_command_t::MULTI_LIGHT> multi_build_light(vcsegptridx_t, sidemask_t);
+multi_command<multiplayer_command_t::MULTI_START_TRIGGER> multi_build_start_trigger(trgnum_t);
+bool multi_client_can_explode_robot(const d_robot_info_array &, multiplayer_rspan<multiplayer_command_t::MULTI_ROBOT_EXPLODE>);
+#endif
+
 void multi_do_robot_explode(const d_robot_info_array &Robot_info, multiplayer_rspan<multiplayer_command_t::MULTI_ROBOT_EXPLODE> buf);
 void multi_do_create_robot(const d_robot_info_array &Robot_info, const d_vclip_array &Vclip, playernum_t pnum, multiplayer_rspan<multiplayer_command_t::MULTI_CREATE_ROBOT> buf);
 void multi_do_claim_robot(playernum_t pnum, const multiplayer_rspan<multiplayer_command_t::MULTI_ROBOT_CLAIM> buf);

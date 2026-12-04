@@ -555,7 +555,6 @@ window_event_result multi_level_sync();
 #ifdef DXX_BUILD_DESCENT
 namespace dsx {
 void multi_send_vulcan_weapon_ammo_adjust(const vmobjptridx_t objnum);
-void multi_send_hostage_door_status(vcwallptridx_t wallnum);
 void multi_prep_level_objects(const d_powerup_info_array &Powerup_info, const d_vclip_array &Vclip);
 void multi_prep_level_player();
 void multi_leave_game(void);
@@ -753,10 +752,6 @@ void multi_check_for_killgoal_winner(const d_robot_info_array &Robot_info);
 #if DXX_BUILD_DESCENT == 2
 namespace dsx {
 extern void multi_send_stolen_items();
-void multi_send_trigger_specific(playernum_t pnum, trgnum_t trig);
-void multi_send_door_open_specific(playernum_t pnum, vcsegidx_t segnum, sidenum_t side, wall_flags flag);
-void multi_send_wall_status_specific(playernum_t pnum, wallnum_t wallnum, uint8_t type, wall_flags flags, wall_state state);
-void multi_send_light_specific (playernum_t pnum, vcsegptridx_t segnum, sidemask_t val);
 void multi_send_capture_bonus (playernum_t pnum);
 int multi_all_players_alive(const fvcobjptr &, std::ranges::subrange<const player *>);
 void multi_send_seismic(fix);

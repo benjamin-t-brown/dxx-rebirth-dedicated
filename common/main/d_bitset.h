@@ -20,6 +20,7 @@ class enumerated_bitset : std::bitset<N>
 	using base_type = std::bitset<N>;
 public:
 	using base_type::base_type;
+	using base_type::all;
 	using base_type::size;
 	[[nodiscard]]
 	constexpr decltype(auto) operator[](this auto &self, E position)

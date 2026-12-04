@@ -79,6 +79,12 @@ constexpr std::integral_constant<unsigned, 12> UDP_NETGAMES_PPAGE{}; // Netgames
 #define UDP_TIMEOUT (5*F1_0) // 5 seconds disconnect timeout
 #define UDP_MDATA_STOR_QUEUE_SIZE 1024u // Store up to 1024 MDATA packets
 #define UDP_MDATA_STOR_MIN_FREE_2JOIN 384u // have at least this many free packet slots before we let someone join the game
+inline constexpr unsigned UDP_PACKETS_PER_LISTEN = 256;
+inline constexpr unsigned UDP_MDATA_ORIGIN_BURST = 64;
+inline constexpr fix64 UDP_MDATA_ORIGIN_INTERVAL = F1_0 / 12;
+inline constexpr unsigned UDP_MDATA_RECIPIENT_QUOTA = 128;
+static_assert(UDP_MDATA_ORIGIN_BURST + UDP_TIMEOUT / UDP_MDATA_ORIGIN_INTERVAL < UDP_MDATA_RECIPIENT_QUOTA);
+static_assert((dcx::MAX_PLAYERS - 1) * UDP_MDATA_RECIPIENT_QUOTA < UDP_MDATA_STOR_QUEUE_SIZE);
 #define UDP_MDATA_PKT_NUM_MIN 1 // start from pkt_num 1 (0 is used to initialize the trace list)
 #define UDP_MDATA_PKT_NUM_MAX (UDP_MDATA_STOR_QUEUE_SIZE*100) // the max value for pkt_num. roll over when we go any higher. this should be smaller than INT_MAX
 
@@ -141,7 +147,6 @@ struct UDP_mdata_store : prohibit_void_ptr<>
 	fix64				pkt_initial_timestamp;			// initial timestamp to see if packet is outdated
 	per_player_array<fix64>		pkt_timestamp;		// Packet timestamp
 	per_player_array<uint32_t>	pkt_num;			// Packet number
-	sbyte				used;
 	ubyte				Player_num;				// sender of this packet
 	uint16_t			data_size;
 	player_acknowledgement_mask player_ack;		// 0 if player has not ACK'd this packet, 1 if ACK'd or not connected

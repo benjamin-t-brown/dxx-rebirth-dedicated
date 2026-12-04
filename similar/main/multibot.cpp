@@ -55,6 +55,7 @@ COPYRIGHT 1993-1999 PARALLAX SOFTWARE CORPORATION.  ALL RIGHTS RESERVED.
 #include "physics.h" 
 #include "byteutil.h"
 #include "escort.h"
+#include "collide.h"
 
 #include "compiler-range_for.h"
 #include "d_construct.h"
@@ -992,6 +993,20 @@ int multi_explode_robot_sub(const d_robot_info_array &Robot_info, const vmobjptr
    
 	return 1;
 }
+
+#if DXX_BUILD_DESCENT == 2
+bool multi_client_can_explode_robot(const d_robot_info_array &Robot_info, const multiplayer_rspan<multiplayer_command_t::MULTI_ROBOT_EXPLODE> buf)
+{
+	multi_explode_robot message;
+	multi_serialize_read(buf, message);
+	const auto local = objnum_remote_to_local(message.robj_killed, message.owner_killed);
+	const auto &Objects = LevelUniqueObjectState.Objects;
+	if (local >= Objects.get_count())
+		return true;
+	const auto &robot = *Objects.vcptr(local);
+	return robot.type != object_type::OBJ_ROBOT || !is_builtin_final_boss(Robot_info[get_robot_id(robot)]);
+}
+#endif
 
 void multi_do_robot_explode(const d_robot_info_array &Robot_info, const multiplayer_rspan<multiplayer_command_t::MULTI_ROBOT_EXPLODE> buf)
 {

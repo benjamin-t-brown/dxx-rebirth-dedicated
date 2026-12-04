@@ -511,10 +511,105 @@
         "rationale": "Authorization boundaries and anti-DoS logic require high security rigor."
       },
       "max_attempts": 3,
-      "status": "pending",
-      "attempts": 0,
+      "status": "done",
+      "attempts": 1,
       "blocked_reason": null,
-      "history": []
+      "history": [
+        {
+          "attempt": 1,
+          "started_at": "2026-12-04T22:18:19Z",
+          "finished_at": "2026-12-04T22:48:41Z",
+          "log_dir": "C:\\progs\\dxx-rebirth-dedicated\\orchestrator\\runs\\P1-02\\attempt_1",
+          "implementor": {
+            "runner": "codex",
+            "model": "gpt-6.2-sol",
+            "tier": "smart",
+            "exit_code": 0,
+            "duration_sec": 1380.7,
+            "status": "DONE",
+            "summary": "Implemented host-side opcode authorization before relay, weapon and scoring checks, recipient-only chat routing, a 256-packet UDP receive budget, per-IP query and join throttling, per-peer reliable packet quotas, and object-sync deadlines. Whispers require an exact or unambiguous callsign match. Both games built without warnings, and all 149 test cases passed. Live multiplayer play was not exercised.",
+            "files_changed": [
+              "SConstruct",
+              "common/main/collide.h",
+              "common/main/d_bitset.h",
+              "common/main/multi.h",
+              "common/main/multi_authorize.h",
+              "common/main/multiinternal.h",
+              "common/main/net_udp.h",
+              "common/main/net_udp_rate_limit.h",
+              "common/unittest/net_udp_authorization.cpp",
+              "similar/main/collide.cpp",
+              "similar/main/multi.cpp",
+              "similar/main/multibot.cpp",
+              "similar/main/net_udp.cpp",
+              "similar/main/weapon.cpp"
+            ],
+            "checks_run": [
+              {
+                "command": "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0",
+                "passed": true,
+                "notes": "D1X-Rebirth and D2X-Rebirth built without compiler warnings."
+              },
+              {
+                "command": "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0 register_runtime_test_link_targets=1 check",
+                "passed": true,
+                "notes": "All 18 test executables and 149 test cases passed. The suite ran outside the sandbox so the existing Windows PhysicsFS fixture could initialize."
+              },
+              {
+                "command": "git diff --check -- SConstruct common similar",
+                "passed": true,
+                "notes": "No whitespace errors in the implementation diff."
+              }
+            ],
+            "blocked_reason": null,
+            "error": null
+          },
+          "reviewer": {
+            "runner": "agy",
+            "model": "gemini-4-neon-high",
+            "tier": "smart",
+            "exit_code": 0,
+            "duration_sec": 441.62,
+            "verdict": "APPROVE",
+            "summary": "Independent review of P1-02 confirms all six acceptance criteria are met cleanly across D1X and D2X with zero critical or major defects. Host-side opcode authorization, weapon/scoring enforcement, recipient-only chat routing, 256-packet listen cap, bounded per-IP LRU token-bucket rate limiting, per-client PLP ingress/recipient quotas, and object-sync deadlines are all verified in the diff and covered by passing D1X and D2X Boost.Test suites.",
+            "acceptance_checks": [
+              {
+                "criterion": "Host filters inner multiplayer_command_t opcodes BEFORE relaying; non-host clients cannot spoof host-only commands.",
+                "evidence": "Verified common/main/multi_authorize.h (read_multiplayer_command, authorize_client_command, allowed_multiplayer_fire) and similar/main/net_udp.cpp (net_udp_process_mdata -> net_udp_route_mdata). All 14 specified host-only opcodes (8 shared + 6 D2X-only) are rejected before routing/relaying or local execution. MULTI_FIRE/MULTI_FIRE_TRACK/MULTI_FIRE_BOMB validate sender ID, Netgame.AllowedItems | SpawnGrantedItems, laser/super-laser upgrade levels, LASER_QUAD, bomb flag consistency, and remote_objnum < MAX_OBJECTS. D2X MULTI_CAPTURE_BONUS and MULTI_ORB_BONUS validate sender ID, game mode, player_flag::has_team_flag (consumed once per packet), and 1..max_hoard_orbs. Client-side reactor damage, D2X final-boss kills (plus host-side multi_client_can_explode_robot check), and seismic triggers are also gated to host authority.",
+                "passed": true
+              },
+              {
+                "criterion": "Whisper and team chat messages are only delivered to intended recipients.",
+                "evidence": "Verified common/main/multi_authorize.h (multi_chat_addressee, multi_chat_name_matches, multi_chat_resolve), similar/main/multi.cpp (multi_chat_recipients, multi_message_feedback, multi_do_message), and similar/main/net_udp.cpp (net_udp_route_mdata, net_udp_send_mdata). Both host-originated and client-originated MULTI_MESSAGE commands are routed on the host into per-peer payload buffers so non-recipients never receive private or opposing-team chat on the wire. Exact matches beat prefix matches, ambiguous prefixes resolve to empty recipients, and team names/numbers take precedence over colliding callsign prefixes.",
+                "passed": true
+              },
+              {
+                "criterion": "net_udp_listen enforces a per-tick packet processing cap.",
+                "evidence": "Verified common/main/net_udp.h (UDP_PACKETS_PER_LISTEN = 256) and similar/main/net_udp.cpp (udp_receive_packet, net_udp_listen, net_udp_flush). net_udp_listen drains at most 256 datagrams per tick round-robin across UDP_Socket entries, udp_receive_packet returns < 0 when no datagram is ready so 0-byte datagrams still consume budget, and net_udp_flush is also bounded by UDP_PACKETS_PER_LISTEN.",
+                "passed": true
+              },
+              {
+                "criterion": "Query/join rate limiting is per-IP with bounded memory (LRU/fixed-size table), not global static timestamps.",
+                "evidence": "Verified common/main/net_udp_rate_limit.h (request_ip, token_bucket, request_rate_limiter<256>) and similar/main/net_udp.cpp (UDP_request_limits, net_udp_allow_request). Removed global static last_full_req_time and last_lite_req_time; upid::game_info_req, upid::game_info_lite_req, and upid::request are gated by per-IP token buckets with independent per-class policies. request_ip ignores ports and normalizes IPv4 to IPv4-mapped IPv6; the fixed 256-slot table evicts the least-recently-used IP with bounded memory.",
+                "passed": true
+              },
+              {
+                "criterion": "Per-client PLP quota and object-sync timeout prevent a single stalled/spammy client from wedging or kicking innocent players.",
+                "evidence": "Verified common/main/net_udp.h (UDP_MDATA_ORIGIN_BURST = 64, UDP_MDATA_ORIGIN_INTERVAL = F1_0 / 12, UDP_MDATA_RECIPIENT_QUOTA = 128, with static_assert invariants (MAX_PLAYERS - 1) * 128 < 1024 and 64 + 5*12 < 128) and similar/main/net_udp.cpp. Reliable ingress from each peer is token-bucket limited via UDP_plp_ingress[pnum] after duplicate filtering; net_udp_send_mdata_to checks per-recipient pending counts, omits and kicks only over-quota peers while still delivering to innocent peers, and net_udp_noloss_compact_queue reclaims ACKed slots. UDP_sync_deadline enforces a 15s deadline on Network_send_objects and a UDP_TIMEOUT (5s) deadline on VerifyPlayerJoined, cancelling resync and kicking stalled joiners; rejoin_mdata_batch and incremental net_udp_send_smash_lights keep rejoin traffic within quota; re-entrant disconnects during send/bounty/extras are handled safely.",
+                "passed": true
+              },
+              {
+                "criterion": "Unit tests cover opcode filtering and per-IP token bucket behavior; D1X, D2X, and all tests pass.",
+                "evidence": "Verified common/unittest/net_udp_authorization.cpp registered in SConstruct for both D1X (test-net-udp-authorization-d1x, 7 test cases) and D2X (test-net-udp-authorization-d2x, 8 test cases), testing host-only opcode rejection, batch framing/truncation, chat routing, MULTI_FIRE* weapon/upgrade rules, D2X capture/orb scoring bounds, IP key normalization, per-IP token bucket refill/isolation, and fixed-capacity LRU eviction. Ran both verification commands directly: `scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0` exited 0 and `scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0 register_runtime_test_link_targets=1 check` exited 0 with all 18 test binaries reporting `*** No errors detected`.",
+                "passed": true
+              }
+            ],
+            "issues": [],
+            "blocked_reason": null,
+            "error": null
+          }
+        }
+      ]
     },
     {
       "id": "P1-03",

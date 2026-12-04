@@ -33,7 +33,9 @@
 #include "gameseq.h"
 #include "net_udp.h"
 #include "net_udp_packet.h"
+#include "net_udp_rate_limit.h"
 #include "net_udp_rejoin.h"
+#include "multi_authorize.h"
 #include "game.h"
 #include "gauges.h"
 #include "multi.h"
@@ -500,11 +502,12 @@ static void net_udp_process_ping(upid_rspan<upid::ping>, const _sockaddr &sender
 static void net_udp_process_pong(upid_rspan<upid::pong>, const _sockaddr &sender_addr);
 static void net_udp_read_endlevel_packet(std::span<const uint8_t> data, const _sockaddr &sender_addr);
 static void net_udp_send_mdata(int needack, fix64 time);
-static void net_udp_process_mdata(const d_level_shared_robot_info_state &LevelSharedRobotInfoState, std::span<uint8_t> data, const _sockaddr &sender_addr, int needack);
+static void net_udp_process_mdata(const d_level_shared_robot_info_state &LevelSharedRobotInfoState, std::span<const uint8_t> data, const _sockaddr &sender_addr, bool needack);
 static void net_udp_send_pdata();
 static void net_udp_process_pdata(upid_rspan<upid::pdata> data, const _sockaddr &sender_addr);
 static void net_udp_read_pdata_packet(UDP_frame_info *pd);
 static void net_udp_timeout_check(fix64 time);
+static void net_udp_cancel_resync();
 static int net_udp_get_new_player_num ();
 static void net_udp_noloss_got_ack(std::span<const uint8_t>, const _sockaddr &sender_addr);
 static void net_udp_noloss_init_mdata_queue();
@@ -518,7 +521,19 @@ static UDP_mdata_info		UDP_MData;
 static unsigned UDP_mdata_queue_highest;
 static std::array<UDP_mdata_store, UDP_MDATA_STOR_QUEUE_SIZE> UDP_mdata_queue;
 static per_player_array<UDP_mdata_check> UDP_mdata_trace;
+static per_player_array<udp_packet::token_bucket> UDP_plp_ingress;
 static UDP_sequence_syncplayer_packet UDP_sync_player; // For rejoin object syncing
+static fix64 UDP_sync_deadline;
+#if DXX_BUILD_DESCENT == 2
+static unsigned UDP_sync_light_segment;
+#endif
+static udp_packet::request_rate_limiter<256> UDP_request_limits;
+
+static bool net_udp_allow_request(const _sockaddr &address, const udp_packet::request_kind kind)
+{
+	const auto ip = udp_packet::request_ip(address);
+	return ip && UDP_request_limits.allow(*ip, kind, timer_query());
+}
 static uint16_t UDP_MyPort;
 #if DXX_USE_TRACKER
 static _sockaddr TrackerSocket;
@@ -1118,14 +1133,14 @@ static int udp_general_packet_ready(const SOCKET sock)
 }
 #endif
 
-// Gets some text. Returns 0 if nothing on there.
+// Returns the datagram size, or a negative value when there is no datagram.
 static ssize_t udp_receive_packet(RAIIsocket &sock, const socket_data_buffer msg, const sockaddr_ref sender_addr)
 {
 	if (!sock)
 		return -1;
 #ifndef MSG_DONTWAIT
 	if (!udp_general_packet_ready(sock))
-		return 0;
+		return -1;
 #endif
 	ssize_t msglen;
 		int flags{0};
@@ -1135,7 +1150,7 @@ static ssize_t udp_receive_packet(RAIIsocket &sock, const socket_data_buffer msg
 		msglen = dxx_recvfrom(sock, msg, flags, sender_addr);
 
 		if (msglen < 0)
-			return 0;
+			return -1;
 
 	if (std::cmp_less(msglen, msg.size()))
 		msg[msglen] = 0;
@@ -1886,8 +1901,8 @@ void dispatch_table::disconnect_player(int playernum) const
 		return;
 	}
 
-	if (VerifyPlayerJoined==playernum)
-		VerifyPlayerJoined=-1;
+	if (Player_joining_extras == playernum)
+		net_udp_cancel_resync();
 
 	net_udp_noloss_clear_mdata_trace(playernum);
 }
@@ -1999,11 +2014,13 @@ static void net_udp_welcome_player(const UDP_sequence_request_packet &their, con
 
 	for (unsigned i = 0; i < N_players; i++)
 	{
-		if (vcplayerptr(i)->callsign == their.callsign &&
-			udp_addr == Netgame.players[i].protocol.udp.addr)
+		if (udp_addr != Netgame.players[i].protocol.udp.addr)
+			continue;
+		if (vcplayerptr(i)->connected != player_connection_status::disconnected)
+			return;
+		if (vcplayerptr(i)->callsign == their.callsign)
 		{
 			player_num = i;
-			break;
 		}
 	}
 
@@ -2103,6 +2120,7 @@ static void net_udp_welcome_player(const UDP_sequence_request_packet &their, con
 	Network_send_objects = 1;
 	Network_send_objnum = -1;
 	Netgame.players[player_num].LastPacketTime = timer_query();
+	UDP_sync_deadline = timer_query() + 15 * F1_0;
 
 	net_udp_send_objects(network_player_added);
 }
@@ -2136,40 +2154,62 @@ int dispatch_table::objnum_is_past(const objnum_t objnum) const
 }
 
 namespace {
-#if DXX_BUILD_DESCENT == 1
-static void net_udp_send_door_updates(void)
-{
-	auto &Walls = LevelUniqueWallSubsystemState.Walls;
-	auto &vcwallptridx = Walls.vcptridx;
-	// Send door status when new player joins
-	range_for (const auto &&p, vcwallptridx)
-	{
-		auto &w = *p;
-		if ((w.type == WALL_DOOR && (w.state == wall_state::opening || w.state == wall_state::waiting)) || (w.type == WALL_BLASTABLE && +(w.flags & wall_flag::blasted)))
-			multi_send_door_open(w.segnum, w.sidenum, {});
-		else if (w.type == WALL_BLASTABLE && w.hps != WALL_HPS)
-			multi_send_hostage_door_status(p);
-	}
 
-}
-#elif DXX_BUILD_DESCENT == 2
+class rejoin_mdata_batch
+{
+	std::array<uint8_t, UPID_MDATA_BUF_SIZE> bytes;
+	std::size_t size = 0;
+	const playernum_t player;
+
+public:
+	explicit rejoin_mdata_batch(const playernum_t player) : player(player) {}
+
+	bool append(const std::span<const uint8_t> command)
+	{
+		if (command.size() > bytes.size() - size)
+			return false;
+		std::ranges::copy(command, bytes.begin() + size);
+		size += command.size();
+		return true;
+	}
+	void flush()
+	{
+		if (size)
+			multi::udp::dispatch->send_data_direct(std::span{bytes}.first(std::exchange(size, 0)), player, 1);
+	}
+	template <std::size_t Size>
+	void add(const std::array<uint8_t, Size> &command)
+	{
+		static_assert(Size <= UPID_MDATA_BUF_SIZE);
+		if (!append(command))
+		{
+			flush();
+			append(command);
+		}
+	}
+};
+
 static void net_udp_send_door_updates(const playernum_t pnum)
 {
-	// Send door status when new player joins
-	auto &Walls = LevelUniqueWallSubsystemState.Walls;
-	auto &vcwallptridx = Walls.vcptridx;
-	range_for (const auto &&p, vcwallptridx)
+	rejoin_mdata_batch batch{pnum};
+	range_for (const auto &&p, LevelUniqueWallSubsystemState.Walls.vcptridx)
 	{
-		auto &w = *p;
-		if ((w.type == WALL_DOOR && (w.state == wall_state::opening || w.state == wall_state::waiting || w.state == wall_state::open)) || (w.type == WALL_BLASTABLE && +(w.flags & wall_flag::blasted)))
-			multi_send_door_open_specific(pnum,w.segnum, w.sidenum,w.flags);
-		else if (w.type == WALL_BLASTABLE && w.hps != WALL_HPS)
-			multi_send_hostage_door_status(p);
-		else
-			multi_send_wall_status_specific(pnum,p,w.type,w.flags,w.state);
-	}
-}
+		const auto &w = *p;
+		if ((w.type == WALL_DOOR && (w.state == wall_state::opening || w.state == wall_state::waiting
+#if DXX_BUILD_DESCENT == 2
+			|| w.state == wall_state::open
 #endif
+			)) || (w.type == WALL_BLASTABLE && +(w.flags & wall_flag::blasted)))
+			batch.add(multi_build_door_open(w.segnum, w.sidenum, w.flags));
+		else if (w.type == WALL_BLASTABLE && w.hps != WALL_HPS)
+			batch.add(multi_build_hostage_door_status(p));
+#if DXX_BUILD_DESCENT == 2
+		else
+			batch.add(multi_build_wall_status(p, w.type, w.flags, w.state));
+#endif
+	}
+	batch.flush();
+}
 }
 
 }
@@ -2281,16 +2321,15 @@ static unsigned net_udp_create_monitor_vector(void)
 	return(vector);
 }
 
-static void net_udp_stop_resync(const struct _sockaddr &udp_addr)
+static void net_udp_cancel_resync()
 {
-	if (UDP_sync_player.udp_addr == udp_addr)
-	{
-		Network_send_objects = 0;
-		Network_sending_extras=0;
-		Network_rejoined=0;
-		Player_joining_extras=-1;
-		Network_send_objnum = -1;
-	}
+	Network_send_objects = 0;
+	Network_sending_extras = 0;
+	Network_rejoined = 0;
+	VerifyPlayerJoined = -1;
+	Player_joining_extras = -1;
+	Network_send_objnum = -1;
+	UDP_sync_deadline = 0;
 }
 
 }
@@ -2324,7 +2363,7 @@ void net_udp_send_objects(const Network_player_added network_player_added)
 		// Endlevel started before we finished sending the goods, we'll
 		// have to stop and try again after the level.
 		multi::udp::dispatch->kick_player(UDP_sync_player.udp_addr, kick_player_reason::endlevel);
-		Network_send_objects = 0; 
+		net_udp_cancel_resync();
 		return;
 	}
 
@@ -2419,11 +2458,13 @@ void net_udp_send_objects(const Network_player_added network_player_added)
 			obj_count = 0;
 
 #if DXX_BUILD_DESCENT == 1
-			Network_sending_extras=3; // start to send extras
+			Network_sending_extras = 4;
 #elif DXX_BUILD_DESCENT == 2
 			Network_sending_extras=9; // start to send extras
+			UDP_sync_light_segment = 0;
 #endif
 			VerifyPlayerJoined = Player_joining_extras = player_num;
+			UDP_sync_deadline = timer_query() + UDP_TIMEOUT;
 
 			return;
 		} // mode == 1;
@@ -2665,9 +2706,6 @@ void net_udp_send_rejoin_sync(const Network_player_added network_player_added, c
 	Netgame.monitor_vector = net_udp_create_monitor_vector();
 
 	net_udp_send_game_info(UDP_sync_player.udp_addr, &UDP_sync_player.udp_addr, upid::sync);
-#if DXX_BUILD_DESCENT == 1
-	net_udp_send_door_updates();
-#endif
 
 	return;
 }
@@ -3490,10 +3528,8 @@ static void net_udp_process_packet(const d_level_shared_robot_info_state &LevelS
 			const auto s = build_upid_rspan<upid::game_info_req>(buf);
 			if (!s)
 				break;
-			static fix64 last_full_req_time = 0;
-			if (timer_query() < last_full_req_time+(F1_0/2)) // answer 2 times per second max
+			if (!net_udp_allow_request(sender_addr, udp_packet::request_kind::full_info))
 				break;
-			last_full_req_time = timer_query();
 			switch (net_udp_check_game_info_request(*s, std::integral_constant<upid, upid::game_info_req>()))
 			{
 				case game_info_request_result::accept:
@@ -3522,10 +3558,8 @@ static void net_udp_process_packet(const d_level_shared_robot_info_state &LevelS
 			const auto s = build_upid_rspan<upid::game_info_lite_req>(buf);
 			if (!s)
 				break;
-			static fix64 last_lite_req_time = 0;
-			if (timer_query() < last_lite_req_time+(F1_0/8))// answer 8 times per second max
+			if (!net_udp_allow_request(sender_addr, udp_packet::request_kind::lite_info))
 				break;
-			last_lite_req_time = timer_query();
 			switch (net_udp_check_game_info_request(*s, std::integral_constant<upid, upid::game_info_lite_req>()))
 			{
 				case game_info_request_result::accept:
@@ -3565,7 +3599,8 @@ static void net_udp_process_packet(const d_level_shared_robot_info_state &LevelS
 		case upid::request:
 			if (!multi_i_am_master())
 				break;
-			if (const auto s = build_upid_rspan<upid::request>(buf))
+			if (const auto s = build_upid_rspan<upid::request>(buf);
+				s && net_udp_allow_request(sender_addr, udp_packet::request_kind::join))
 			{
 				const auto their = UDP_sequence_request_packet::build_from_untrusted(*s);
 				if (Network_status == network_state::starting) 
@@ -3593,8 +3628,14 @@ static void net_udp_process_packet(const d_level_shared_robot_info_state &LevelS
 				break;
 			if (Network_status == network_state::starting)
 				net_udp_remove_player(sender_addr);
-			else if (Network_status == network_state::playing && Network_send_objects)
-				net_udp_stop_resync(sender_addr);
+			else if (Network_status == network_state::playing &&
+				(Network_send_objects || VerifyPlayerJoined != -1) && sender_addr == UDP_sync_player.udp_addr)
+			{
+				const auto joining = VerifyPlayerJoined;
+				net_udp_cancel_resync();
+				if (joining != -1)
+					multi_disconnect_player(joining);
+			}
 			break;
 		case upid::sync:
 			if (multi_i_am_master() || length > upid_length<upid::game_info> || Network_status != network_state::waiting)
@@ -3676,7 +3717,8 @@ void net_udp_read_endlevel_packet(const std::span<const uint8_t> data, const _so
 	{
 		playernum_t pnum = data[1];
 
-		if (Netgame.players[pnum].protocol.udp.addr != sender_addr)
+		if (Netgame.players[pnum].protocol.udp.addr != sender_addr ||
+			vcplayerptr(pnum)->connected == player_connection_status::disconnected)
 			return;
 		if (data[2] > underlying_value(player_connection_status::end_menu))
 			return;
@@ -5056,6 +5098,8 @@ static int net_udp_start_game()
 	Netgame.numplayers = 0;
 
 	Network_status = network_state::starting;
+	net_udp_cancel_resync();
+	UDP_request_limits = {};
 
 	net_udp_set_game_mode(Netgame.gamemode);
 
@@ -5192,6 +5236,8 @@ window_event_result dispatch_table::level_sync() const
 
 	UDP_MData = {};
 	net_udp_noloss_init_mdata_queue();
+	if (multi_i_am_master())
+		net_udp_cancel_resync();
 
 	net_udp_flush(UDP_Socket); // Flush any old packets
 
@@ -5357,11 +5403,7 @@ void dispatch_table::leave_game() const
 
 	if (multi_i_am_master())
 	{
-		while (Network_sending_extras>1 && Player_joining_extras!=-1)
-		{
-			timer_update();
-			net_udp_send_extras();
-		}
+		net_udp_cancel_resync();
 
 		Netgame.numplayers = 0;
 		nsave=N_players;
@@ -5404,7 +5446,7 @@ static void net_udp_flush(RAIIsocket &s)
 	unsigned i{0};
 	struct _sockaddr sender_addr{};
 	std::array<uint8_t, UPID_MAX_SIZE> packet;
-	while (udp_receive_packet(s, packet, sender_addr) > 0)
+	while (i < UDP_PACKETS_PER_LISTEN && udp_receive_packet(s, packet, sender_addr) >= 0)
 		++i;
 	if (i)
 		con_printf(CON_VERBOSE, "Flushed %u UDP packets from socket %i", i, static_cast<int>(s));
@@ -5421,29 +5463,34 @@ void net_udp_flush(std::array<RAIIsocket, 2> &UDP_Socket)
 
 namespace {
 
-static void net_udp_listen(RAIIsocket &sock)
-{
-	if (!sock)
-		return;
-	struct _sockaddr sender_addr{};
-	std::array<uint8_t, UPID_MAX_SIZE> packet;
-	for (;;)
-	{
-		const auto size = udp_receive_packet(sock, packet, sender_addr);
-		if (!(size > 0))
-			break;
-		/* Casting from ssize_t to std::size_t is safe here.  Only negative
-		 * values would be affected by the narrowing conversion, and a negative
-		 * value would have caused the preceding `if` test to `break`.
-		 */
-		net_udp_process_packet(LevelSharedRobotInfoState, {packet.data(), static_cast<std::size_t>(size)}, sender_addr);
-	}
-}
-
 void net_udp_listen()
 {
-	range_for (auto &s, UDP_Socket)
-		net_udp_listen(s);
+	_sockaddr sender_addr{};
+	std::array<uint8_t, UPID_MAX_SIZE> packet;
+	std::array<bool, UDP_Socket.size()> drained{};
+	unsigned remaining = UDP_PACKETS_PER_LISTEN;
+	while (remaining)
+	{
+		bool received = false;
+		// Share the budget across sockets so traffic on either port can be serviced.
+		for (std::size_t i = 0; remaining && i < UDP_Socket.size(); ++i)
+		{
+			if (drained[i])
+				continue;
+			const auto size = udp_receive_packet(UDP_Socket[i], packet, sender_addr);
+			if (size < 0)
+			{
+				drained[i] = true;
+				continue;
+			}
+			received = true;
+			--remaining;
+			if (size)
+				net_udp_process_packet(LevelSharedRobotInfoState, std::span{packet}.first(size), sender_addr);
+		}
+		if (!received)
+			break;
+	}
 }
 
 }
@@ -5559,7 +5606,13 @@ void dispatch_table::do_protocol_frame(int force, int listen) const
 
 	net_udp_noloss_process_queue(time);
 
-	if (VerifyPlayerJoined!=-1 && time >= last_resync_time+F1_0)
+	if ((Network_send_objects || VerifyPlayerJoined != -1) && time >= UDP_sync_deadline)
+	{
+		const auto address = UDP_sync_player.udp_addr;
+		net_udp_cancel_resync();
+		kick_player(address, kick_player_reason::pkttimeout);
+	}
+	else if (VerifyPlayerJoined != -1 && time >= last_resync_time + F1_0)
 	{
 		last_resync_time = time;
 		net_udp_resend_sync_due_to_packet_loss(); // This will resend to UDP_sync_player
@@ -5607,64 +5660,58 @@ namespace {
 
 /* CODE FOR PACKET LOSS PREVENTION - START */
 /* This code tries to make sure that packets with opcode upid::mdata_pneedack aren't lost and sent and received in order. */
-/*
- * Adds a packet to our queue. Should be called when an IMPORTANT mdata packet is created.
- * player_ack is an array which should contain 0 for each player that needs to send an ACK signal.
- */
-static void net_udp_noloss_add_queue_pkt(fix64 time, const std::span<const uint8_t> data, ubyte pnum, const player_acknowledgement_mask &player_ack)
+static void net_udp_noloss_compact_queue()
 {
-	if (!(Game_mode&GM_NETWORK) || !UDP_Socket[0])
-		return;
+	const auto begin = UDP_mdata_queue.begin();
+	const auto end = begin + UDP_mdata_queue_highest;
+	const auto next = std::remove_if(begin, end, [](const UDP_mdata_store &packet) {
+		return packet.player_ack.all();
+	});
+	UDP_mdata_queue_highest = std::distance(begin, next);
+}
 
-	if (!Netgame.PacketLossPrevention || data.empty() || data.size() > UPID_MDATA_BUF_SIZE)
-		return;
+static void net_udp_noloss_client_failed()
+{
+	Netgame.PacketLossPrevention = 0;
+	const auto g{Game_wind};
+	if (g)
+		g->set_visible(0);
+	nm_messagebox_str(menu_title{nullptr}, nm_messagebox_tie(TXT_OK), menu_subtitle{"You left the game. You failed\nsending important packets.\nSorry."});
+	if (g)
+		g->set_visible(1);
+	multi_quit_game = 1;
+	game_leave_menus();
+}
 
-	if (UDP_mdata_queue_highest == UDP_MDATA_STOR_QUEUE_SIZE) // The list is full. That should not happen. But if it does, we must do something.
+static UDP_mdata_store *net_udp_noloss_add_queue_pkt(const fix64 time, const std::span<const uint8_t> data, const playernum_t origin, const player_acknowledgement_mask &player_ack)
+{
+	if (UDP_mdata_queue_highest == UDP_MDATA_STOR_QUEUE_SIZE)
+		net_udp_noloss_compact_queue();
+	if (UDP_mdata_queue_highest == UDP_MDATA_STOR_QUEUE_SIZE)
 	{
-		con_printf(CON_VERBOSE, "P#%u: MData store list is full!", Player_num);
-		if (multi_i_am_master()) // I am host. I will kick everyone who did not ACK the first packet and then remove it.
-		{
-			for (unsigned i = 1; i < N_players; ++i)
-				if (UDP_mdata_queue[0].player_ack[i] == 0)
-					multi::udp::dispatch->kick_player(Netgame.players[i].protocol.udp.addr, kick_player_reason::pkttimeout);
-			std::move(std::next(UDP_mdata_queue.begin()), UDP_mdata_queue.end(), UDP_mdata_queue.begin());
-			UDP_mdata_queue[UDP_MDATA_STOR_QUEUE_SIZE - 1] = {};
-			UDP_mdata_queue_highest--;
-		}
-		else // I am just a client. I gotta go.
-		{
-			Netgame.PacketLossPrevention = 0; // Disable PLP - otherwise we get stuck in an infinite loop here. NOTE: We could as well clean the whole queue to continue protect our disconnect signal bit it's not that important - we just wanna leave.
-			const auto g{Game_wind};
-			if (g)
-				g->set_visible(0);
-			nm_messagebox_str(menu_title{nullptr}, nm_messagebox_tie(TXT_OK), menu_subtitle{"You left the game. You failed\nsending important packets.\nSorry."});
-			if (g)
-				g->set_visible(1);
-			multi_quit_game = 1;
-			game_leave_menus();
-			return;
-		}
-		Assert(UDP_mdata_queue_highest == (UDP_MDATA_STOR_QUEUE_SIZE - 1));
+		// On the host, every live entry counts against at least one recipient's quota.
+		Assert(!multi_i_am_master());
+		if (!multi_i_am_master())
+			net_udp_noloss_client_failed();
+		return nullptr;
 	}
 
-	con_printf(CON_VERBOSE, "P#%u: Adding MData pkt_num [%i,%i,%i,%i,%i,%i,%i,%i], type %i from P#%i to MData store list", Player_num, UDP_mdata_trace[0].pkt_num_tosend,UDP_mdata_trace[1].pkt_num_tosend,UDP_mdata_trace[2].pkt_num_tosend,UDP_mdata_trace[3].pkt_num_tosend,UDP_mdata_trace[4].pkt_num_tosend,UDP_mdata_trace[5].pkt_num_tosend,UDP_mdata_trace[6].pkt_num_tosend,UDP_mdata_trace[7].pkt_num_tosend, data.front(), pnum);
-	UDP_mdata_queue[UDP_mdata_queue_highest].used = 1;
-	UDP_mdata_queue[UDP_mdata_queue_highest].pkt_initial_timestamp = time;
+	auto &packet = UDP_mdata_queue[UDP_mdata_queue_highest++];
+	packet.pkt_initial_timestamp = time;
+	packet.Player_num = origin;
+	packet.player_ack = player_ack;
+	packet.data_size = data.size();
+	std::ranges::copy(data, packet.data.begin());
 	for (unsigned i = 0; i < MAX_PLAYERS; ++i)
 	{
-		if (i == Player_num || player_ack[i] || vcplayerptr(i)->connected == player_connection_status::disconnected)	// if player me, is not playing or does not require an ACK, do not add timestamp or increment pkt_num
+		if (player_ack[i])
 			continue;
-		
-		UDP_mdata_queue[UDP_mdata_queue_highest].pkt_timestamp[i] = time;
-		UDP_mdata_queue[UDP_mdata_queue_highest].pkt_num[i] = UDP_mdata_trace[i].pkt_num_tosend;
-		UDP_mdata_trace[i].pkt_num_tosend++;
-		if (UDP_mdata_trace[i].pkt_num_tosend > UDP_MDATA_PKT_NUM_MAX)
-			UDP_mdata_trace[i].pkt_num_tosend = UDP_MDATA_PKT_NUM_MIN;
+		packet.pkt_timestamp[i] = time;
+		auto &sequence = UDP_mdata_trace[i].pkt_num_tosend;
+		packet.pkt_num[i] = sequence;
+		sequence = sequence == UDP_MDATA_PKT_NUM_MAX ? UDP_MDATA_PKT_NUM_MIN : sequence + 1;
 	}
-	UDP_mdata_queue[UDP_mdata_queue_highest].Player_num = pnum;
-	UDP_mdata_queue[UDP_mdata_queue_highest].player_ack = player_ack;
-	memcpy(&UDP_mdata_queue[UDP_mdata_queue_highest].data, data.data(), UDP_mdata_queue[UDP_mdata_queue_highest].data_size = data.size());
-	UDP_mdata_queue_highest++;
+	return &packet;
 }
 
 /*
@@ -5674,6 +5721,8 @@ static void net_udp_noloss_add_queue_pkt(fix64 time, const std::span<const uint8
  */
 static int net_udp_noloss_validate_mdata(uint32_t pkt_num, ubyte sender_pnum, const _sockaddr &sender_addr)
 {
+	if (pkt_num < UDP_MDATA_PKT_NUM_MIN || pkt_num > UDP_MDATA_PKT_NUM_MAX)
+		return 0;
 	ubyte pkt_sender_pnum = sender_pnum;
 	std::size_t len{0};
 
@@ -5731,7 +5780,7 @@ void net_udp_noloss_got_ack(const std::span<const uint8_t> data, const _sockaddr
 	for (unsigned i = 0; i < UDP_mdata_queue_highest; ++i)
 	{
 		auto &packet = UDP_mdata_queue[i];
-		if (packet.used && ack->sequence == packet.pkt_num[ack->sender] && ack->origin == packet.Player_num)
+		if (!packet.player_ack[ack->sender] && ack->sequence == packet.pkt_num[ack->sender] && ack->origin == packet.Player_num)
 		{
 			con_printf(CON_VERBOSE, "P#%u: Got MData ACK for pkt_num %u from pnum %u for pnum %u", Player_num, ack->sequence, ack->sender, ack->origin);
 			packet.player_ack[ack->sender] = 1;
@@ -5754,6 +5803,9 @@ void net_udp_noloss_init_mdata_queue(void)
 void net_udp_noloss_clear_mdata_trace(ubyte player_num)
 {
 	con_printf(CON_VERBOSE, "P#%u: Clearing trace list for %i",Player_num, player_num);
+	for (auto &packet : std::span{UDP_mdata_queue}.first(UDP_mdata_queue_highest))
+		packet.player_ack[player_num] = 1;
+	UDP_plp_ingress[player_num] = {};
 	UDP_mdata_trace[player_num].pkt_num = {};
 	UDP_mdata_trace[player_num].cur_slot = 0;
 	UDP_mdata_trace[player_num].pkt_num_torecv = UDP_MDATA_PKT_NUM_MIN;
@@ -5764,150 +5816,218 @@ void net_udp_noloss_clear_mdata_trace(ubyte player_num)
  * The main queue-process function.
  * Check if we can remove a packet from queue, and check if there are packets in queue which we need to re-send
  */
-void net_udp_noloss_process_queue(fix64 time)
+void net_udp_noloss_process_queue(const fix64 time)
 {
-	std::size_t total_len{0};
-
-	if (!(Game_mode&GM_NETWORK) || !UDP_Socket[0])
+	if (!(Game_mode & GM_NETWORK) || !UDP_Socket[0] || !Netgame.PacketLossPrevention)
 		return;
 
-	if (!Netgame.PacketLossPrevention)
-		return;
-
-	for (unsigned queuec = 0; queuec < UDP_mdata_queue_highest; ++queuec)
+	std::size_t resent_bytes = 0;
+	player_acknowledgement_mask timed_out;
+	for (auto &packet : std::span{UDP_mdata_queue}.first(UDP_mdata_queue_highest))
 	{
-		int needack{0};
-
-		// This might happen if we get out ACK's in the wrong order. So ignore that packet for now. It'll resolve itself.
-		if (!UDP_mdata_queue[queuec].used)
+		if (packet.player_ack.all())
 			continue;
-
-		// Check if at least one connected player has not ACK'd the packet
-		for (unsigned plc = 0; plc < MAX_PLAYERS; ++plc)
+		for (unsigned player = 0; player < MAX_PLAYERS; ++player)
 		{
-			// If player is not playing anymore, we can remove him from list. Also remove *me* (even if that should have been done already). Also make sure Clients do not send to anyone else than Host
-			if ((vcplayerptr(plc)->connected != player_connection_status::playing || plc == Player_num) || (!multi_i_am_master() && plc > 0))
-				UDP_mdata_queue[queuec].player_ack[plc] = 1;
-
-			if (!UDP_mdata_queue[queuec].player_ack[plc])
+			if (packet.player_ack[player])
+				continue;
+			if (vcplayerptr(player)->connected != player_connection_status::playing)
 			{
-				// Resend if enough time has passed.
-				if (UDP_mdata_queue[queuec].pkt_timestamp[plc] + (F1_0/4) <= time)
-				{
-					con_printf(CON_VERBOSE, "P#%u: Resending pkt_num %i from pnum %i to pnum %i",Player_num, UDP_mdata_queue[queuec].pkt_num[plc], UDP_mdata_queue[queuec].Player_num, plc);
-					UDP_mdata_queue[queuec].pkt_timestamp[plc] = time;
-					std::array<uint8_t, sizeof(UDP_mdata_info)> buf{};
-
-					std::size_t len{0};
-					// Prepare the packet and send it
-					buf[len] = underlying_value(upid::mdata_pneedack);													len++;
-					buf[len] = UDP_mdata_queue[queuec].Player_num;								len++;
-					PUT_INTEL_INT(&buf[len], UDP_mdata_queue[queuec].pkt_num[plc]);					len += 4;
-					memcpy(&buf[len], UDP_mdata_queue[queuec].data.data(), sizeof(char)*UDP_mdata_queue[queuec].data_size);
-																								len += UDP_mdata_queue[queuec].data_size;
-					dxx_sendto(UDP_Socket[0], std::span(buf).first(len), 0, Netgame.players[plc].protocol.udp.addr);
-					total_len += len;
-				}
-				needack++;
+				packet.player_ack[player] = 1;
+				continue;
 			}
-		}
-
-		// Check if we can remove that packet due to to it had no resend's or Timeout
-		if (needack==0 || (UDP_mdata_queue[queuec].pkt_initial_timestamp + UDP_TIMEOUT <= time))
-		{
-			if (needack) // packet timed out but still not all have ack'd.
+			if (time >= packet.pkt_initial_timestamp + UDP_TIMEOUT)
 			{
-				if (multi_i_am_master()) // We are host, so we kick the remaining players.
-				{
-					for (unsigned plc = 1; plc < N_players; ++plc)
-						if (UDP_mdata_queue[queuec].player_ack[plc] == 0)
-							multi::udp::dispatch->kick_player(Netgame.players[plc].protocol.udp.addr, kick_player_reason::pkttimeout);
-				}
-				else // We are client, so we gotta go.
-				{
-					Netgame.PacketLossPrevention = 0; // Disable PLP - otherwise we get stuck in an infinite loop here. NOTE: We could as well clean the whole queue to continue protect our disconnect signal bit it's not that important - we just wanna leave.
-					const auto g{Game_wind};
-					if (g)
-						g->set_visible(0);
-					nm_messagebox_str(menu_title{nullptr}, nm_messagebox_tie(TXT_OK), menu_subtitle{"You left the game. You failed\nsending important packets.\nSorry."});
-					if (g)
-						g->set_visible(1);
-					multi_quit_game = 1;
-					game_leave_menus();
-				}
+				timed_out[player] = 0;
+				continue;
 			}
-			con_printf(CON_VERBOSE, "P#%u: Removing stored pkt_num [%i,%i,%i,%i,%i,%i,%i,%i] - missing ACKs: %i",Player_num, UDP_mdata_queue[queuec].pkt_num[0],UDP_mdata_queue[queuec].pkt_num[1],UDP_mdata_queue[queuec].pkt_num[2],UDP_mdata_queue[queuec].pkt_num[3],UDP_mdata_queue[queuec].pkt_num[4],UDP_mdata_queue[queuec].pkt_num[5],UDP_mdata_queue[queuec].pkt_num[6],UDP_mdata_queue[queuec].pkt_num[7], needack); // Just *marked* for removal. The actual process happens further below.
-			UDP_mdata_queue[queuec].used = 0;
-		}
+			if (resent_bytes >= UPID_MAX_SIZE / 2 || time < packet.pkt_timestamp[player] + F1_0 / 4)
+				continue;
 
-		// Send up to half our max packet size
-		if (total_len >= (UPID_MAX_SIZE/2))
-			break;
+			packet.pkt_timestamp[player] = time;
+			std::array<uint8_t, 6 + UPID_MDATA_BUF_SIZE> buf;
+			buf[0] = underlying_value(upid::mdata_pneedack);
+			buf[1] = packet.Player_num;
+			PUT_INTEL_INT(&buf[2], packet.pkt_num[player]);
+			std::ranges::copy(std::span{packet.data}.first(packet.data_size), buf.begin() + 6);
+			const auto wire = std::span{buf}.first(6 + packet.data_size);
+			dxx_sendto(UDP_Socket[0], wire, 0, Netgame.players[player].protocol.udp.addr);
+			resent_bytes += wire.size();
+		}
 	}
 
-	// Now that we are done processing the queue, actually remove all unused packets from the top of the list.
+	net_udp_noloss_compact_queue();
+	if (!multi_i_am_master())
 	{
-		const auto b = UDP_mdata_queue.begin();
-		const auto e = std::next(b, UDP_mdata_queue_highest);
-		const auto &&first_used_entry{std::ranges::find_if(b, e, [](const UDP_mdata_store &m) { return m.used; })};
-		if (first_used_entry != b)
-		{
-			std::move(first_used_entry, e, b);
-			const auto total_used_entries = std::distance(first_used_entry, e);
-			UDP_mdata_queue_highest = total_used_entries;
-			for (auto first_unused_entry = std::next(b, total_used_entries); first_unused_entry != e; ++first_unused_entry)
-				*first_unused_entry = {};
-		}
+		if (!timed_out.all())
+			net_udp_noloss_client_failed();
+		return;
 	}
+	for (unsigned player = 1; player < N_players; ++player)
+		if (!timed_out[player] && vcplayerptr(player)->connected == player_connection_status::playing)
+			multi::udp::dispatch->kick_player(Netgame.players[player].protocol.udp.addr, kick_player_reason::pkttimeout);
 }
 
 }
 /* CODE FOR PACKET LOSS PREVENTION - END */
 
+namespace {
+
+bool net_udp_send_mdata_to(const std::span<const uint8_t> payload, const playernum_t origin,
+	const bool reliable, const fix64 time, player_acknowledgement_mask recipients)
+{
+	if (recipients.all() || payload.empty() || payload.size() > UPID_MDATA_BUF_SIZE)
+		return true;
+
+	player_acknowledgement_mask over_quota;
+	if (reliable && multi_i_am_master())
+	{
+		per_player_array<unsigned> recipient_pending{};
+		for (const auto &packet : std::span{UDP_mdata_queue}.first(UDP_mdata_queue_highest))
+		{
+			if (packet.player_ack.all())
+				continue;
+			for (unsigned i = 1; i < N_players; ++i)
+				recipient_pending[i] += !packet.player_ack[i];
+		}
+
+		for (unsigned i = 1; i < N_players; ++i)
+		{
+			if (!recipients[i] && recipient_pending[i] >= UDP_MDATA_RECIPIENT_QUOTA)
+			{
+				recipients[i] = 1;
+				over_quota[i] = 0;
+			}
+		}
+	}
+
+	if (!recipients.all())
+	{
+		// Reserve sequence numbers and store the payload before sending any copies.
+		const auto packet = reliable ? net_udp_noloss_add_queue_pkt(time, payload, origin, recipients) : nullptr;
+		if (reliable && !packet)
+			return false;
+
+		std::array<uint8_t, 6 + UPID_MDATA_BUF_SIZE> buf;
+		const auto header = udp_packet::mdata_header_size(reliable);
+		buf[0] = underlying_value(reliable ? upid::mdata_pneedack : upid::mdata_pnorm);
+		buf[1] = origin;
+		std::ranges::copy(payload, buf.begin() + header);
+		for (unsigned i = 0; i < N_players; ++i)
+		{
+			if (recipients[i])
+				continue;
+			if (packet)
+				PUT_INTEL_INT(&buf[2], packet->pkt_num[i]);
+			dxx_sendto(UDP_Socket[0], std::span{buf}.first(header + payload.size()), 0, Netgame.players[i].protocol.udp.addr);
+		}
+	}
+
+	for (unsigned i = 1; i < N_players; ++i)
+		if (!over_quota[i] && vcplayerptr(i)->connected == player_connection_status::playing)
+			multi::udp::dispatch->kick_player(Netgame.players[i].protocol.udp.addr, kick_player_reason::pkttimeout);
+	return true;
+}
+
+void net_udp_route_mdata(const d_level_shared_robot_info_state &robot_state, std::span<const uint8_t> payload,
+	const playernum_t origin, const bool reliable, const fix64 time)
+{
+	struct player_payload
+	{
+		std::array<uint8_t, UPID_MDATA_BUF_SIZE> bytes;
+		std::size_t size = 0;
+	};
+	per_player_array<player_payload> routed;
+	const bool from_client = origin != Player_num;
+	const auto allowed = multi_get_allowed_fire_items(Netgame);
+	const auto granted_level = map_granted_flags_to_laser_level(Netgame.SpawnGrantedItems);
+	bool can_score = false;
+#if DXX_BUILD_DESCENT == 2
+	if (from_client && (game_mode_capture_flag(Game_mode) || game_mode_hoard(Game_mode)))
+	{
+		const auto &obj = *LevelUniqueObjectState.Objects.vcptr(vcplayerptr(origin)->objnum);
+		can_score = +(obj.ctype.player_info.powerup_flags & player_flag::has_team_flag);
+	}
+#endif
+	while (!payload.empty())
+	{
+		const auto command = read_multiplayer_command(payload);
+		if (!command)
+			return;
+		if (from_client && !authorize_client_command(*command, origin, allowed, granted_level, Game_mode, can_score))
+			continue;
+#if DXX_BUILD_DESCENT == 2
+		// Only the host may resolve a final boss defeat.
+		if (from_client && command->type == multiplayer_command_t::MULTI_ROBOT_EXPLODE &&
+			!multi_client_can_explode_robot(robot_state.Robot_info,
+				command->bytes.first<command_length<multiplayer_command_t::MULTI_ROBOT_EXPLODE>>()))
+			continue;
+		if (command->type == multiplayer_command_t::MULTI_CAPTURE_BONUS || command->type == multiplayer_command_t::MULTI_ORB_BONUS)
+			can_score = false;
+#endif
+
+		std::bitset<MAX_PLAYERS> chat_recipients;
+		chat_recipients.set();
+		if (command->type == multiplayer_command_t::MULTI_MESSAGE)
+		{
+			std::array<char, MAX_MESSAGE_LEN + 1> message;
+			copy_multiplayer_display_text(command->bytes.subspan(2), message);
+			chat_recipients = multi_chat_recipients(multi_chat_addressee(message.data()), origin);
+		}
+
+		for (unsigned i = 0; i < N_players; ++i)
+		{
+			if (i == origin || (i != Player_num && vcplayerptr(i)->connected != player_connection_status::playing) ||
+				!chat_recipients[i])
+				continue;
+			auto &target = routed[i];
+			std::ranges::copy(command->bytes, target.bytes.begin() + target.size);
+			target.size += command->bytes.size();
+		}
+	}
+
+	// Peers with identical payloads can share one retransmit entry.
+	for (unsigned i = 1; i < N_players; ++i)
+	{
+		const auto bytes = std::span{routed[i].bytes}.first(routed[i].size);
+		if (bytes.empty() || vcplayerptr(i)->connected != player_connection_status::playing)
+			continue;
+		player_acknowledgement_mask recipients;
+		recipients[i] = 0;
+		for (unsigned j = i + 1; j < N_players; ++j)
+		{
+			if (vcplayerptr(j)->connected == player_connection_status::playing &&
+				std::ranges::equal(bytes, std::span{routed[j].bytes}.first(routed[j].size)))
+			{
+				recipients[j] = 0;
+				routed[j].size = 0;
+			}
+		}
+		if (!net_udp_send_mdata_to(bytes, origin, reliable, time, recipients))
+			return;
+	}
+	if (from_client)
+		multi_process_bigdata(robot_state, origin, std::span{routed[Player_num].bytes}.first(routed[Player_num].size));
+}
+
+}
+
 namespace dsx {
 namespace multi {
 namespace udp {
 
-void dispatch_table::send_data_direct(const std::span<const uint8_t> data, const playernum_t pnum, int needack) const
+void dispatch_table::send_data_direct(const std::span<const uint8_t> data, const playernum_t pnum, const int needack) const
 {
-	if (!(Game_mode&GM_NETWORK) || !UDP_Socket[0])
-		return;
-
-	if (data.empty())
+	if (!(Game_mode & GM_NETWORK) || !UDP_Socket[0] || pnum >= N_players ||
+		vcplayerptr(pnum)->connected != player_connection_status::playing)
 		return;
 
 	if (!multi_i_am_master() && pnum != 0)
 		Error("Client sent direct data to non-Host in net_udp_send_mdata_direct()!\n");
 
-	if (!Netgame.PacketLossPrevention)
-		needack = 0;
-
-	std::array<uint8_t, sizeof(UDP_mdata_info)> buf{};
-	std::size_t len{0};
-	buf[0] = needack
-		? underlying_value(upid::mdata_pneedack)
-		: underlying_value(upid::mdata_pnorm);
-														len++;
-	buf[len] = Player_num;											len++;
-	if (needack)
-	{
-		PUT_INTEL_INT(&buf[len], UDP_mdata_trace[pnum].pkt_num_tosend);					len += 4;
-	}
-	{
-		const auto count_to_copy = data.size();
-		cf_assert(count_to_copy != std::dynamic_extent);
-		memcpy(std::span(buf).subspan(len, count_to_copy).data(), data.data(), count_to_copy);
-		len += count_to_copy;
-	}
-
-	dxx_sendto(UDP_Socket[0], std::span(buf).first(len), 0, Netgame.players[pnum].protocol.udp.addr);
-
-	if (needack)
-	{
-		player_acknowledgement_mask player_ack;
-		player_ack[pnum] = 0;
-		net_udp_noloss_add_queue_pkt(timer_query(), data, Player_num, player_ack);
-	}
+	player_acknowledgement_mask recipients;
+	recipients[pnum] = 0;
+	net_udp_send_mdata_to(data, Player_num, needack && Netgame.PacketLossPrevention, timer_query(), recipients);
 }
 
 }
@@ -5916,118 +6036,55 @@ void dispatch_table::send_data_direct(const std::span<const uint8_t> data, const
 
 namespace {
 
-void net_udp_send_mdata(int needack, fix64 time)
+void net_udp_send_mdata(const int needack, const fix64 time)
 {
-	if (!(Game_mode&GM_NETWORK) || !UDP_Socket[0])
+	if (!(Game_mode & GM_NETWORK) || !UDP_Socket[0] || !UDP_MData.mbuf_size)
 		return;
 
-	if (!(UDP_MData.mbuf_size > 0))
-		return;
-
-	if (!Netgame.PacketLossPrevention)
-		needack = 0;
-
-	std::array<uint8_t, sizeof(UDP_mdata_info)> buf{};
-
-	std::size_t len{0};
-	buf[0] = needack
-		? underlying_value(upid::mdata_pneedack)
-		: underlying_value(upid::mdata_pnorm);
-														len++;
-	buf[len] = Player_num;											len++;
-	if (needack)												len += 4; // we place the pkt_num later since it changes per player
-	std::ranges::copy(std::span(std::as_const(UDP_MData.mbuf)).subspan(0, UDP_MData.mbuf_size), std::span(buf).subspan(len, UDP_MData.mbuf_size).data());
-	len += UDP_MData.mbuf_size;
-
-	player_acknowledgement_mask player_ack;
+	// A send may disconnect a peer and queue a new multiplayer command.
+	const auto outgoing = UDP_MData;
+	UDP_MData.mbuf_size = 0;
+	const auto payload = std::span{outgoing.mbuf}.first(outgoing.mbuf_size);
+	const bool reliable = needack && Netgame.PacketLossPrevention;
 	if (multi_i_am_master())
-	{
-		for (unsigned i = 1; i < MAX_PLAYERS; ++i)
-		{
-			if (vcplayerptr(i)->connected == player_connection_status::playing)
-			{
-				if (needack) // assign pkt_num
-					PUT_INTEL_INT(&buf[2], UDP_mdata_trace[i].pkt_num_tosend);
-				dxx_sendto(UDP_Socket[0], std::span(buf).first(len), 0, Netgame.players[i].protocol.udp.addr);
-				player_ack[i] = 0;
-			}
-		}
-	}
+		net_udp_route_mdata(LevelSharedRobotInfoState, payload, Player_num, reliable, time);
 	else
 	{
-		if (needack) // assign pkt_num
-			PUT_INTEL_INT(&buf[2], UDP_mdata_trace[0].pkt_num_tosend);
-		dxx_sendto(UDP_Socket[0], std::span(buf).first(len), 0, Netgame.players[0].protocol.udp.addr);
-		player_ack[0] = 0;
+		player_acknowledgement_mask recipients;
+		recipients[0] = 0;
+		net_udp_send_mdata_to(payload, Player_num, reliable, time, recipients);
 	}
-	
-	if (needack)
-		net_udp_noloss_add_queue_pkt(time, std::span{UDP_MData.mbuf.data(), UDP_MData.mbuf_size}, Player_num, player_ack);
-
-	// Clear UDP_MData except pkt_num. That one must not be deleted so we can clearly keep track of important packets.
-	UDP_MData.type = 0;
-	UDP_MData.Player_num = 0;
-	UDP_MData.mbuf_size = 0;
-	UDP_MData.mbuf = {};
 }
 
-void net_udp_process_mdata(const d_level_shared_robot_info_state &LevelSharedRobotInfoState, const std::span<uint8_t> data, const _sockaddr &sender_addr, int needack)
+void net_udp_process_mdata(const d_level_shared_robot_info_state &robot_state, const std::span<const uint8_t> data, const _sockaddr &sender_addr, const bool needack)
 {
-	if (!udp_packet::valid_mdata_size(data, needack))
+	if (!udp_packet::valid_mdata_size(data, needack) || (needack && !Netgame.PacketLossPrevention))
 		return;
-	const unsigned pnum = data[1];
-	const auto dataoffset = udp_packet::mdata_header_size(needack);
+	const auto pnum = data[1];
 	if (!udp_packet::valid_player(pnum, N_players) || pnum == Player_num)
 		return;
 	if (!(Network_status == network_state::playing || Network_status == network_state::endlevel || Network_status == network_state::waiting))
 		return;
 
-	// Check if it came from valid IP
-	if (multi_i_am_master())
+	const bool host = multi_i_am_master();
+	if (sender_addr != Netgame.players[host ? pnum : 0].protocol.udp.addr ||
+		(host && vcplayerptr(pnum)->connected == player_connection_status::disconnected))
+		return;
+	if (needack && !net_udp_noloss_validate_mdata(GET_INTEL_INT(&data[2]), pnum, sender_addr))
+		return;
+
+	const auto payload = data.subspan(udp_packet::mdata_header_size(needack));
+	const auto time = timer_query();
+	// Charge only new reliable packets, independently of other peers' ACKs.
+	if (host && needack && !UDP_plp_ingress[pnum].allow(time, UDP_MDATA_ORIGIN_INTERVAL, UDP_MDATA_ORIGIN_BURST))
 	{
-		if (sender_addr != Netgame.players[pnum].protocol.udp.addr)
-		{
-			return;
-		}
+		multi::udp::dispatch->kick_player(sender_addr, kick_player_reason::pkttimeout);
+		return;
 	}
+	if (host)
+		net_udp_route_mdata(robot_state, payload, pnum, needack, time);
 	else
-	{
-		if (sender_addr != Netgame.players[0].protocol.udp.addr)
-		{
-			return;
-		}
-	}
-
-	// Add needack packet and check for possible redundancy
-	if (needack)
-	{
-		if (!net_udp_noloss_validate_mdata(GET_INTEL_INT(&data[2]), pnum, sender_addr))
-			return;
-	}
-	const auto subdata = data.subspan(dataoffset);
-
-	// send this to everyone else (if master)
-	if (multi_i_am_master())
-	{
-		player_acknowledgement_mask player_ack;
-		for (unsigned i = 1; i < MAX_PLAYERS; ++i)
-		{
-			if (i != pnum && vcplayerptr(i)->connected == player_connection_status::playing)
-			{
-				if (needack)
-				{
-					player_ack[i] = 0;
-					PUT_INTEL_INT(&data[2], UDP_mdata_trace[i].pkt_num_tosend);
-				}
-				dxx_sendto(UDP_Socket[0], data, 0, Netgame.players[i].protocol.udp.addr);
-			}
-		}
-
-		if (needack)
-			net_udp_noloss_add_queue_pkt(timer_query(), subdata, pnum, player_ack);
-	}
-
-	multi_process_bigdata(LevelSharedRobotInfoState, pnum, subdata);
+		multi_process_bigdata(robot_state, pnum, payload);
 }
 
 void net_udp_send_pdata()
@@ -6145,12 +6202,11 @@ void net_udp_read_pdata_packet(UDP_frame_info *pd)
 
 	if (multi_i_am_master())
 	{
-		// latecoming player seems to successfully have synced
-		if (std::cmp_equal(TheirPlayernum, VerifyPlayerJoined))
-			VerifyPlayerJoined=-1;
-		// we say that guy is disconnected so we do not want him/her in game
 		if (tplr.connected == player_connection_status::disconnected)
 			return;
+		// A position update confirms the late joiner's sync.
+		if (std::cmp_equal(TheirPlayernum, VerifyPlayerJoined))
+			VerifyPlayerJoined = -1;
 	}
 	else
 	{
@@ -6194,28 +6250,28 @@ void net_udp_read_pdata_packet(UDP_frame_info *pd)
 namespace dsx {
 namespace {
 
-static void net_udp_send_smash_lights (const playernum_t pnum)
- {
-  // send the lights that have been blown out
-	range_for (const auto &&segp, vmsegptridx)
+static bool net_udp_send_smash_lights(const playernum_t pnum)
+{
+	rejoin_mdata_batch batch{pnum};
+	for (; UDP_sync_light_segment < Segments.get_count(); ++UDP_sync_light_segment)
 	{
-		unique_segment &useg = segp;
-		if (const auto light_subtracted = useg.light_subtracted; light_subtracted != sidemask_t{})
-			multi_send_light_specific(pnum, segp, light_subtracted);
+		const auto segp = vcsegptridx(static_cast<segnum_t>(UDP_sync_light_segment));
+		if (const auto light_subtracted = segp->unique_segment::light_subtracted;
+			light_subtracted != sidemask_t{} && !batch.append(multi_build_light(segp, light_subtracted)))
+			break;
 	}
- }
+	batch.flush();
+	return UDP_sync_light_segment == Segments.get_count();
+}
 
-static void net_udp_send_fly_thru_triggers (const playernum_t pnum)
- {
-  // send the fly thru triggers that have been disabled
-	auto &Triggers = LevelUniqueWallSubsystemState.Triggers;
-	auto &vctrgptridx = Triggers.vcptridx;
-	range_for (const auto &&t, vctrgptridx)
-	{
+static void net_udp_send_fly_thru_triggers(const playernum_t pnum)
+{
+	rejoin_mdata_batch batch{pnum};
+	range_for (const auto &&t, LevelUniqueWallSubsystemState.Triggers.vcptridx)
 		if (+(t->flags & trigger_behavior_flags::disabled))
-			multi_send_trigger_specific(pnum, t);
-	}
- }
+			batch.add(multi_build_start_trigger(t));
+	batch.flush();
+}
 
 static void net_udp_send_player_flags()
  {
@@ -6436,6 +6492,8 @@ void net_udp_send_extras ()
 	Assert (Player_joining_extras>-1);
 
 #if DXX_BUILD_DESCENT == 1
+	if (Network_sending_extras == 4)
+		net_udp_send_door_updates(Player_joining_extras);
 	if (Network_sending_extras==3 && (Netgame.PlayTimeAllowed.count() || Netgame.KillGoal))
 #elif DXX_BUILD_DESCENT == 2
 	if (Network_sending_extras==9)
@@ -6450,8 +6508,8 @@ void net_udp_send_extras ()
 #endif
 		multi_send_kill_goal_counts();
 #if DXX_BUILD_DESCENT == 2
-	if (Network_sending_extras==4)
-		net_udp_send_smash_lights(Player_joining_extras);
+	if (Network_sending_extras == 4 && !net_udp_send_smash_lights(Player_joining_extras))
+		return;
 	if (Network_sending_extras==3)
 		net_udp_send_player_flags();    
 #endif
@@ -6460,6 +6518,8 @@ void net_udp_send_extras ()
 	if (Network_sending_extras==1 && +(Game_mode & GM_BOUNTY))
 		multi_send_bounty();
 
+	if (!Network_sending_extras)
+		return; // A send can disconnect the joining player.
 	Network_sending_extras--;
 	if (!Network_sending_extras)
 		Player_joining_extras=-1;

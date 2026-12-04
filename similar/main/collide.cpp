@@ -1197,6 +1197,9 @@ void apply_damage_to_controlcen(const d_robot_info_array &Robot_info, const vmob
 		ai_do_cloak_stuff();
 	}
 
+	if (+(Game_mode & GM_NETWORK) && !multi_i_am_master())
+		return; // The host simulates the hits and announces reactor destruction.
+
 	if ( controlcen->shields >= 0 )
 		controlcen->shields -= damage;
 
@@ -1468,6 +1471,13 @@ void do_final_boss_hacks(void)
 
 //	------------------------------------------------------------------------------------------------------
 //	Return 1 if robot died, else return 0
+#if DXX_BUILD_DESCENT == 2
+bool is_builtin_final_boss(const robot_info &info)
+{
+	return info.boss_flag != boss_robot_id::None && PLAYING_BUILTIN_MISSION && Current_level_num == Current_mission->last_level;
+}
+#endif
+
 int apply_damage_to_robot(const d_robot_info_array &Robot_info, const vmobjptridx_t robot, fix damage, objnum_t killer_objnum)
 {
 	if ( robot->flags&OF_EXPLODING) return 0;
@@ -1488,35 +1498,30 @@ int apply_damage_to_robot(const d_robot_info_array &Robot_info, const vmobjptrid
 		if (PLAYING_BUILTIN_MISSION && Current_level_num == Current_mission->last_level)
 			return 0;
 	}
+	if (+(Game_mode & GM_NETWORK) && !multi_i_am_master() && is_builtin_final_boss(robptr))
+		return 0;
 #endif
 
 	robot->shields -= damage;
 
 #if DXX_BUILD_DESCENT == 2
-	//	Do unspeakable hacks to make sure player doesn't die after killing boss.  Or before, sort of.
-	if (robptr.boss_flag != boss_robot_id::None)
-		if (PLAYING_BUILTIN_MISSION && Current_level_num == Current_mission->last_level)
-			if (robot->shields < 0)
-			 {
-				if (+(Game_mode & GM_MULTI))
-				  {
-					 if (!multi_all_players_alive(Objects.vcptr, partial_range(Players, N_players))) // everyones gotta be alive
-					   robot->shields=1;
-					 else
-					  {
-					    multi_send_finish_game();
-					    do_final_boss_hacks();
-					  }
-
-					}
-				else
-				  {	// NOTE LINK TO ABOVE!!!
-					if (get_local_plrobj().shields < 0 || Player_dead_state != player_dead_state::no)
-						robot->shields = 1;		//	Sorry, we can't allow you to kill the final boss after you've died.  Rough luck.
-					else
-						do_final_boss_hacks();
-				  }
-			  }
+	if (robot->shields < 0 && is_builtin_final_boss(robptr))
+	{
+		if (+(Game_mode & GM_MULTI))
+		{
+			if (!multi_all_players_alive(Objects.vcptr, partial_range(Players, N_players)))
+				robot->shields = 1;
+			else
+			{
+				multi_send_finish_game();
+				do_final_boss_hacks();
+			}
+		}
+		else if (get_local_plrobj().shields < 0 || Player_dead_state != player_dead_state::no)
+			robot->shields = 1;
+		else
+			do_final_boss_hacks();
+	}
 #endif
 
 	if (robot->shields < 0) {

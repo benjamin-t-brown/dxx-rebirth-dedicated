@@ -444,7 +444,7 @@ void draw_polygon_model(grs_canvas &canvas, const tmap_drawer_type tmap_drawer_p
 		const unsigned n_textures = po->n_textures;
 		std::array<bitmap_index, MAX_POLYOBJ_TEXTURES> texture_list_index;
 		auto &&tlir = partial_range(texture_list_index, n_textures);
-		if (const std::span<const bitmap_index> a{alt_textures}; !a.empty())
+		if (const std::span<const bitmap_index> a{alt_textures}; a.size() >= n_textures)
 		{
 			std::ranges::copy(a.first(n_textures), tlir.begin());
 		}

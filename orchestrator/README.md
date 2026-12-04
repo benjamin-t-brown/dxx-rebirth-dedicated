@@ -1,0 +1,63 @@
+# Facilitator Task-Queue Orchestrator
+
+Runs the structured **Implementor → Reviewer** delivery loop for `dxx-rebirth-dedicated` over [`queue.json`](queue.json).
+
+## Roles & Rules
+- **Facilitator**: Maintains `queue.json` (feature definitions, dependencies, acceptance criteria, verification commands, and `smart` / `competent` model recommendations).
+- **Implementor Agent**: Implements the task, runs verification commands, and returns a structured JSON status (`DONE`, `FAILED`, or `BLOCKED`).
+- **Reviewer Agent**: Independently inspects the diff, verifies acceptance criteria and tests without editing source files, and returns `APPROVE`, `REQUEST_CHANGES`, or `BLOCKED`.
+- **Retries & Blocking**:
+  - Up to **3 attempts** (`max_attempts: 3`) per task. Reviewer feedback and failure details are passed into the next attempt automatically.
+  - Exhausting 3 attempts transitions the task to `blocked`, and `--loop` stops immediately by default (pass `--continue-on-blocked` to keep running unrelated ready tasks).
+  - Returning `BLOCKED` from either agent immediately transitions the task to `blocked` (e.g., missing external tool/credential/environment blocker) without wasting retries.
+  - Dependent tasks wait automatically while upstream dependencies are incomplete or `blocked`.
+
+## Model Tiers (`models.json`)
+- **`smart`**: High-reasoning models (`Claude Opus 5.5`, `Google Gemini 4 Neon`) — used for netcode security, protocol v17, 6DOF predictive smoothing, WebGL shaders, WebRTC, and security reviews.
+- **`competent`**: Fast, capable models (`Claude Sonnet 5.5`, `OpenAI Sol 6.2`, `Google Gemini 4 Hydrogen`) — used for surgical fixes, build wiring, UI shells, and standard APIs.
+
+Edit [`models.json`](models.json) to adjust exact model slugs per CLI (`agy`, `claude`, `codex`) or customize `mixed_defaults`.
+
+## Quick Usage
+
+```powershell
+# Inspect active queue (Phase 1) and future backlog (Phases 2-5)
+python orchestrator/run_queue.py status
+python orchestrator/run_queue.py backlog
+python orchestrator/run_queue.py validate
+
+# Promote the next phase from backlog.json into queue.json when ready
+python orchestrator/run_queue.py promote --phase "Phase 2"
+
+# Preview the next runnable task & exact CLI commands
+python orchestrator/run_queue.py next --runner agy
+python orchestrator/run_queue.py next --runner claude
+python orchestrator/run_queue.py next --runner codex
+
+# Dry-run one task without invoking agents
+python orchestrator/run_queue.py run --runner agy --dry-run
+
+# Run a single task with agy (alias 'agv' also works)
+python orchestrator/run_queue.py run --runner agy --task P1-01
+
+# Loop continuously through all ready tasks (auto-committing each approved task)
+python orchestrator/run_queue.py run --runner agy --loop --auto-commit
+
+# Mix models/providers across tiers (uses models.json mixed_defaults)
+python orchestrator/run_queue.py run --runner mixed --loop
+
+# Cross-CLI review (e.g. Codex implements, Claude reviews)
+python orchestrator/run_queue.py run --implementor-runner codex --reviewer-runner claude --loop
+
+# Override exact models on the fly
+python orchestrator/run_queue.py run --runner agy --smart-model claude-opus-5-5-high --competent-model claude-sonnet-5-5-medium
+
+# Unblock a task after fixing an external blocker (gives 3 fresh attempts)
+python orchestrator/run_queue.py unblock P1-01 --reset-attempts --note "Fixed emsdk PATH"
+
+# Manually mark a task blocked for product/external reasons
+python orchestrator/run_queue.py block P5-02 --reason "Waiting on Linux Docker host"
+```
+
+## Logs & Artifacts
+Every attempt saves prompts, raw stdout/stderr, and parsed JSON verdicts under `orchestrator/runs/<task_id>/attempt_<n>/` (git-ignored).

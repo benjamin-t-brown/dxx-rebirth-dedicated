@@ -19,9 +19,9 @@ BOOST_AUTO_TEST_CASE(copy_preserves_prefix_and_clears_unused_suffix)
 	ntstring<4> s{};
 	BOOST_CHECK_EQUAL(s.copy_if("abcd"), 4);
 	BOOST_CHECK_EQUAL(s.copy_if(2, "x"), 1);
-	BOOST_CHECK(std::ranges::equal(s, std::array{'a', 'b', 'x', '\0', '\0'}));
+	BOOST_CHECK(std::ranges::equal(s, std::to_array("abx\0")));
 	BOOST_CHECK_EQUAL(s.copy_if(2, "xyz"), 0);
-	BOOST_CHECK(std::ranges::equal(s, std::array{'a', 'b', '\0', '\0', '\0'}));
+	BOOST_CHECK(std::ranges::equal(s, std::to_array("ab\0\0")));
 	const auto saved = s;
 	BOOST_CHECK_EQUAL(s.copy_if(s.size(), "z"), 0);
 	BOOST_CHECK(s == saved);
@@ -30,11 +30,11 @@ BOOST_AUTO_TEST_CASE(copy_preserves_prefix_and_clears_unused_suffix)
 BOOST_AUTO_TEST_CASE(bounded_input_and_empty_copies)
 {
 	ntstring<4> s{};
-	const std::array input{'a', '\0', 'b', 'c'};
+	const std::array<char, 4> input{{'a', '\0', 'b', 'c'}};
 	BOOST_CHECK_EQUAL(s.copy_if(0, input.data(), input.size()), 1);
-	BOOST_CHECK(std::ranges::equal(s, std::array{'a', '\0', '\0', '\0', '\0'}));
+	BOOST_CHECK(std::ranges::equal(s, std::to_array("a\0\0\0")));
 	BOOST_CHECK_EQUAL(s.copy_if(0, input.data() + 2, 2), 2);
-	BOOST_CHECK(std::ranges::equal(s, std::array{'b', 'c', '\0', '\0', '\0'}));
+	BOOST_CHECK(std::ranges::equal(s, std::to_array("bc\0\0")));
 	BOOST_CHECK_EQUAL(s.copy_if(0, input.data(), 0), 0);
 	BOOST_CHECK(std::ranges::equal(s, std::array<char, 5>{}));
 	ntstring<0> empty{};
@@ -47,7 +47,7 @@ BOOST_AUTO_TEST_CASE(explicit_copy_count_cannot_wrap_capacity_check)
 	ntstring<4> s{};
 	s.copy_if("abcd");
 	BOOST_CHECK_EQUAL(s._copy_n(1, "x", std::numeric_limits<std::size_t>::max()), 0);
-	BOOST_CHECK(std::ranges::equal(s, std::array{'a', '\0', '\0', '\0', '\0'}));
+	BOOST_CHECK(std::ranges::equal(s, std::to_array("a\0\0\0")));
 }
 
 BOOST_AUTO_TEST_CASE(export_preserves_short_and_full_string_encoding)

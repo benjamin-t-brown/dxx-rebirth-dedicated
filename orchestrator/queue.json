@@ -1,0 +1,645 @@
+{
+  "version": 1,
+  "project": "dxx-rebirth-dedicated",
+  "facilitator_notes": "Product queue for (1) Emscripten WebAssembly/WebGL port (D1X & D2X, shareware-first), (2) hardened Docker-safe Linux dedicated server + Go gateway with server browser, on-demand map downloads, UT-style admin, map voting, and WebSocket/WebRTC transport, and (3) predictive ship smoothing under MULTI_PROTO_VERSION = 17.",
+  "locked_decisions": {
+    "games": "Both D1X-Rebirth and D2X-Rebirth in lockstep",
+    "protocol": "MULTI_PROTO_VERSION = 17 (own web + native clients only; no stock 0.61 compatibility required)",
+    "web_transport": "Clean datagram net_transport abstraction; binary WebSocket (wss://) first, then WebRTC DataChannels (unordered, maxRetransmits: 0) with wss:// fallback",
+    "gateway_stack": "Go (dxx-gateway: net/http, WebSocket, pion/webrtc single-port UDPMux, map server, server browser, embedded UT-style Web Admin UI)",
+    "browser_game_data": "Free shareware data first (desc14sw / d2shar10 cached in IDBFS), clean /data/ layout for future retail drag-and-drop"
+  },
+  "defaults": {
+    "max_attempts": 3
+  },
+  "tasks": [
+    {
+      "id": "P1-01",
+      "phase": "Phase 1: Netcode Hardening, Protocol v17 & Smoothing",
+      "title": "Harden UDP & Multiplayer Packet Parsing (Bounds, OOB & Crash Fixes)",
+      "description": "Eliminate audited out-of-bounds reads/writes, remote crash traps, and address-comparison bugs in DXX-Rebirth's packet parsers before internet exposure:\n1. similar/main/net_udp.cpp:\n   - net_udp_noloss_got_ack: pass sender_addr, validate sender_pnum < MAX_PLAYERS and verify sender_addr matches expected peer before indexing UDP_mdata_queue.\n   - net_udp_read_endlevel_packet: enforce exact packet lengths (endlevel_h / endlevel_c) and pnum < N_players.\n   - net_udp_process_mdata: verify data.size() >= dataoffset and (data.size() - dataoffset) <= UPID_MDATA_BUF_SIZE (fixes 454-byte buffer overflow in UDP_mdata_store::data).\n   - net_udp_process_game_info_light / heavy and net_udp_read_object_packet: convert to bounds-checked std::span readers; validate numplayers, max_numplayers, PacketsPerSec, locations[i] < NumNetPlayerPositions, levelnum, obj_owner, objnum, and sender_addr.\n   - net_udp_process_pdata: fix off-by-one ppn <= N_players -> ppn < N_players.\n   - _sockaddr operator==: compare address family, IP bytes, and port explicitly (zero-initialize stack _sockaddr structs) instead of raw memcmp over union padding.\n   - udp_tracker_process_game: parse within bounded std::string_view instead of strstr.\n2. similar/main/multi.cpp & similar/main/multibot.cpp:\n   - Replace unchecked vmwallptr, vmsegptridx, vcplayerptr, gun_num, and map_objnum_local_to_remote calls with .check_untrusted(...) / explicit range checks.\n   - Fix multi_do_player_deres signed char remote_created -> uint8_t bounded by MAX_NET_CREATE_OBJECTS.\n   - Guarantee NUL-termination of MULTI_MESSAGE and sanitize incoming callsigns (strip control/color/newline chars).\n3. Add Boost.Test unit tests covering malformed/truncated/out-of-range packets and _sockaddr comparison.",
+      "depends_on": [],
+      "target_files": [
+        "similar/main/net_udp.cpp",
+        "similar/main/multi.cpp",
+        "similar/main/multibot.cpp",
+        "common/main/multi.h",
+        "common/unittest/",
+        "SConstruct"
+      ],
+      "acceptance_criteria": [
+        "All audited OOB/under-read/overflow defects in net_udp.cpp, multi.cpp, and multibot.cpp are fixed using bounds-checked spans and .check_untrusted() guards.",
+        "_sockaddr equality compares family, address bytes, and port explicitly without raw memcmp over padding.",
+        "MULTI_MESSAGE is guaranteed NUL-terminated and callsigns strip control/newline/color characters.",
+        "New Boost.Test unit tests exercise malformed/short/out-of-range packet inputs and pass.",
+        "Both D1X and D2X build cleanly with zero warnings-as-errors and all unit tests pass."
+      ],
+      "verification_commands": [
+        "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0",
+        "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0 register_runtime_test_link_targets=1 check"
+      ],
+      "model_recommendations": {
+        "implementor": "smart",
+        "reviewer": "smart",
+        "rationale": "Security-critical memory safety and protocol parsing across legacy C++ netcode."
+      },
+      "max_attempts": 3,
+      "status": "done",
+      "attempts": 2,
+      "blocked_reason": null,
+      "history": [
+        {
+          "attempt": 1,
+          "started_at": "2026-12-04T20:54:03Z",
+          "finished_at": "2026-12-04T21:22:41Z",
+          "log_dir": "C:\\progs\\dxx-rebirth-dedicated\\orchestrator\\runs\\P1-01\\attempt_1",
+          "implementor": {
+            "runner": "codex",
+            "model": "gpt-6.2-sol",
+            "tier": "smart",
+            "exit_code": 0,
+            "duration_sec": 1496.06,
+            "status": "DONE",
+            "summary": "Hardened UDP and multiplayer packet parsing for D1X and D2X and set the multiplayer protocol to v17. The changes validate packet lengths, sender addresses, and indices before use, compare socket endpoints without reading padding, and sanitize and terminate incoming chat and callsigns. Both games built without warnings, and all 116 Boost.Test cases passed, including 8 new packet and endpoint regression tests.",
+            "files_changed": [
+              "SConstruct",
+              "common/main/multi.h",
+              "common/main/net_udp_packet.h",
+              "common/main/player-callsign.h",
+              "common/unittest/net_udp_packet.cpp",
+              "common/unittest/ntstring.cpp",
+              "similar/main/multi.cpp",
+              "similar/main/multibot.cpp",
+              "similar/main/net_udp.cpp"
+            ],
+            "checks_run": [
+              {
+                "command": "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0",
+                "passed": true,
+                "notes": "D1X and D2X compiled and linked without warnings."
+              },
+              {
+                "command": "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0 register_runtime_test_link_targets=1 check",
+                "passed": true,
+                "notes": "All 116 cases passed across 15 suites. The existing PhysicsFS suite required the normal Windows user token to resolve the user profile during setup."
+              },
+              {
+                "command": "git diff --check",
+                "passed": true,
+                "notes": "No whitespace errors."
+              }
+            ],
+            "blocked_reason": null,
+            "error": null
+          },
+          "reviewer": {
+            "runner": "codex",
+            "model": "gpt-6.2-sol",
+            "tier": "smart",
+            "exit_code": 1,
+            "duration_sec": 221.79,
+            "verdict": "ERROR",
+            "summary": "",
+            "acceptance_checks": [],
+            "issues": [],
+            "blocked_reason": null,
+            "error": "codex exited with code 1 and no valid JSON result."
+          }
+        },
+        {
+          "attempt": 2,
+          "started_at": "2026-12-04T21:22:41Z",
+          "finished_at": "2026-12-04T21:34:17Z",
+          "log_dir": "C:\\progs\\dxx-rebirth-dedicated\\orchestrator\\runs\\P1-01\\attempt_2",
+          "implementor": {
+            "runner": "codex",
+            "model": "gpt-6.2-sol",
+            "tier": "smart",
+            "exit_code": 0,
+            "duration_sec": 344.76,
+            "status": "DONE",
+            "summary": "Hardened UDP and multiplayer packet parsing for D1X and D2X under protocol v17. The parsers validate packet lengths, sender endpoints, and indices before use. Endpoint equality compares family, IP, and port. Incoming callsigns have display controls stripped, and chat is NUL-terminated. Both games rebuilt without warnings, and all 116 Boost.Test cases passed, including 8 new regression cases.",
+            "files_changed": [
+              "SConstruct",
+              "common/main/multi.h",
+              "common/main/net_udp_packet.h",
+              "common/main/player-callsign.h",
+              "common/unittest/net_udp_packet.cpp",
+              "common/unittest/ntstring.cpp",
+              "similar/main/multi.cpp",
+              "similar/main/multibot.cpp",
+              "similar/main/net_udp.cpp"
+            ],
+            "checks_run": [
+              {
+                "command": "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0",
+                "passed": true,
+                "notes": "Rebuilt both MinGW game executables without warnings."
+              },
+              {
+                "command": "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0 register_runtime_test_link_targets=1 check",
+                "passed": true,
+                "notes": "All 116 tests passed outside the sandbox after PhysicsFS initialization failed inside it."
+              },
+              {
+                "command": "git diff --check",
+                "passed": true,
+                "notes": "No whitespace errors."
+              }
+            ],
+            "blocked_reason": null,
+            "error": null
+          },
+          "reviewer": {
+            "runner": "codex",
+            "model": "gpt-6.2-sol",
+            "tier": "smart",
+            "exit_code": 0,
+            "duration_sec": 351.19,
+            "verdict": "REQUEST_CHANGES",
+            "summary": "Both games rebuilt without compiler warnings, and all 116 Boost.Test cases passed outside the sandbox. Source review found remaining out-of-bounds reads in rejoin object handling and multiplayer sound handling, plus two game-info validation gaps.",
+            "acceptance_checks": [
+              {
+                "criterion": "All audited packet bounds and crash defects are fixed in net_udp.cpp, multi.cpp, and multibot.cpp.",
+                "passed": false,
+                "evidence": "The ACK endpoint check, exact endlevel sizes, mdata payload cap, pdata player bound, bounded tracker parser, and multiplayer wall, segment, gun, and object mapping guards are present. Rejoin records still carry unchecked fields into rendering and object processing. Multiplayer sound handlers still pass unchecked indices into the sound tables. Game-info validation also leaves two assertion paths reachable."
+              },
+              {
+                "criterion": "_sockaddr equality compares family, IP address, and port without comparing padding.",
+                "passed": true,
+                "evidence": "common/main/multi.h:127 compares the family and the relevant IPv4 or IPv6 address and port fields explicitly. The regression test confirms that IPv4 padding and IPv6 flow information do not affect equality."
+              },
+              {
+                "criterion": "MULTI_MESSAGE is NUL-terminated and incoming callsigns strip control, newline, and color characters.",
+                "passed": true,
+                "evidence": "The send path writes a final NUL, and the receive path copies into a bounded, NUL-terminated buffer. UDP sequence and heavy game-info callsigns use the shared sanitizer. The text test passed for a full-length message and a callsign containing display controls."
+              },
+              {
+                "criterion": "New Boost.Test cases exercise malformed, short, and out-of-range inputs.",
+                "passed": true,
+                "evidence": "The isolated UDP test target passed all eight new cases. They cover truncated ACKs and object records, invalid indices, endlevel packet lengths, the mdata buffer limit, bounded tracker parsing, text sanitation, and endpoint equality. The cases exercise shared parser helpers, leaving the downstream paths cited below uncovered."
+              },
+              {
+                "criterion": "D1X and D2X build cleanly and all unit tests pass.",
+                "passed": true,
+                "evidence": "The requested build command exited 0. A fresh MinGW build under build/r compiled and linked both games without compiler warnings. The exact check command passed all 116 cases across 15 test executables outside the sandbox after PhysicsFS fixture initialization failed inside it. git diff --check passed."
+              }
+            ],
+            "issues": [
+              {
+                "severity": "critical",
+                "file": "similar/main/net_udp.cpp",
+                "description": "The rejoin validator at line 2473 accepts polygon model and submodel fields that are copied into live objects. The renderer at similar/main/polyobj.cpp:480 relies on an assertion before indexing the submodel table. The validator also accepts explosion control data on supported object types, allowing unchecked object references to reach similar/main/fireball.cpp:1497.",
+                "required_fix": "Validate or reconstruct type-specific control and render data before committing rejoin objects. Check polygon references against loaded models and their actual submodel counts. Reject unsupported control types and validate any object references that the protocol needs to retain. Add regression coverage through the rejoin decoder."
+              },
+              {
+                "severity": "major",
+                "file": "similar/main/multi.cpp",
+                "description": "The handlers at lines 2273 and 4286 cast incoming sound bytes directly to sound_effect. The sound translation path at similar/main/digiobj.cpp:169 indexes Sounds or AltSounds without a range check. This leaves an out-of-bounds read in the shared MULTI_PLAY_SOUND handler and the D2X MULTI_SOUND_FUNCTION handler.",
+                "required_fix": "Use build_sound_effect_from_untrusted in both handlers and reject invalid values before calling the sound subsystem. Test the upper sound-index boundary in both games."
+              },
+              {
+                "severity": "major",
+                "file": "similar/main/net_udp.cpp",
+                "description": "The lite game-info parser accepts the inclusive regular and secret mission limits through valid_level. The browser formatter at lines 1647 and 1652 asserts strict inequality for those same limits. A listed game at either boundary violates the formatter's compiler assumption.",
+                "required_fix": "Make the browser formatter and packet validation agree on the legal level range. The mission loader supports the inclusive limits. Add coverage for the highest regular and lowest secret levels through browser formatting."
+              },
+              {
+                "severity": "major",
+                "file": "similar/main/net_udp.cpp",
+                "description": "The heavy game-info decoder at line 3277 accepts a joinable game with no connected host. The join flow can then reach net_udp_send_request, which asserts at line 3128 when every roster slot is disconnected.",
+                "required_fix": "Validate that joinable heavy game-info identifies a connected host and that the advertised counts agree with the active roster. Handle a missing host as a normal join failure and add a regression test."
+              }
+            ],
+            "blocked_reason": null,
+            "error": null
+          }
+        },
+        {
+          "attempt": 3,
+          "started_at": "2026-12-04T21:34:17Z",
+          "finished_at": "2026-12-04T21:48:42Z",
+          "log_dir": "C:\\progs\\dxx-rebirth-dedicated\\orchestrator\\runs\\P1-01\\attempt_3",
+          "implementor": {
+            "runner": "codex",
+            "model": "gpt-6.2-sol",
+            "tier": "smart",
+            "exit_code": 0,
+            "duration_sec": 684.76,
+            "status": "DONE",
+            "summary": "Hardened protocol v17 packet parsing for D1X and D2X. The patch validates packet sizes, sender endpoints, roster counts, and object indices, and sanitizes incoming callsigns and chat. Rejoin decoding checks loaded models, submodels, and animation frames before updating live objects. Both multiplayer sound handlers reject out-of-range indices, and the browser formats both inclusive mission level limits. Both games built without compiler warnings, and all 134 Boost.Test cases passed.",
+            "files_changed": [
+              "SConstruct",
+              "common/main/multi.h",
+              "common/main/net_udp_packet.h",
+              "common/main/net_udp_rejoin.h",
+              "common/main/player-callsign.h",
+              "common/unittest/net_udp_packet.cpp",
+              "common/unittest/ntstring.cpp",
+              "similar/main/multi.cpp",
+              "similar/main/multibot.cpp",
+              "similar/main/net_udp.cpp",
+              "similar/main/polyobj.cpp"
+            ],
+            "checks_run": [
+              {
+                "command": "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0",
+                "passed": true,
+                "notes": "D1X and D2X built without compiler warnings."
+              },
+              {
+                "command": "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0 register_runtime_test_link_targets=1 check",
+                "passed": true,
+                "notes": "All 134 cases passed, including 13 packet regression cases per game. The suite ran outside the sandbox so the existing PhysicsFS tests could initialize."
+              },
+              {
+                "command": "git diff --check",
+                "passed": true,
+                "notes": "No whitespace errors."
+              }
+            ],
+            "blocked_reason": null,
+            "error": null
+          },
+          "reviewer": {
+            "runner": "codex",
+            "model": "gpt-6.2-sol",
+            "tier": "smart",
+            "exit_code": 1,
+            "duration_sec": 180.19,
+            "verdict": "ERROR",
+            "summary": "",
+            "acceptance_checks": [],
+            "issues": [],
+            "blocked_reason": null,
+            "error": "codex exited with code 1 and no valid JSON result."
+          }
+        },
+        {
+          "event": "facilitator_unblock",
+          "timestamp": "2026-12-04T21:53:33Z",
+          "note": "Switching reviewer to agy (gemini-4-neon-high) due to Codex cybersecurity false-positive on reviewer; Attempt 3 implementation already passed all 134 tests in working tree.",
+          "reset_attempts": true
+        },
+        {
+          "attempt": 1,
+          "started_at": "2026-12-04T21:55:06Z",
+          "finished_at": "2026-12-04T22:05:44Z",
+          "log_dir": "C:\\progs\\dxx-rebirth-dedicated\\orchestrator\\runs\\P1-01\\attempt_1",
+          "implementor": {
+            "runner": "codex",
+            "model": "gpt-6.2-sol",
+            "tier": "smart",
+            "exit_code": 1,
+            "duration_sec": 171.84,
+            "status": "DONE",
+            "summary": "Hardened UDP and multiplayer packet parsing for D1X and D2X and set the multiplayer protocol to v17. The changes validate packet lengths, sender addresses, and indices before use, compare socket endpoints without reading padding, and sanitize and terminate incoming chat and callsigns. Both games built without warnings, and all 116 Boost.Test cases passed, including 8 new packet and endpoint regression tests.",
+            "files_changed": [
+              "SConstruct",
+              "common/main/multi.h",
+              "common/main/net_udp_packet.h",
+              "common/main/player-callsign.h",
+              "common/unittest/net_udp_packet.cpp",
+              "common/unittest/ntstring.cpp",
+              "similar/main/multi.cpp",
+              "similar/main/multibot.cpp",
+              "similar/main/net_udp.cpp"
+            ],
+            "checks_run": [
+              {
+                "command": "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0",
+                "passed": true,
+                "notes": "D1X and D2X compiled and linked without warnings."
+              },
+              {
+                "command": "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0 register_runtime_test_link_targets=1 check",
+                "passed": true,
+                "notes": "All 116 cases passed across 15 suites. The existing PhysicsFS suite required the normal Windows user token to resolve the user profile during setup."
+              },
+              {
+                "command": "git diff --check",
+                "passed": true,
+                "notes": "No whitespace errors."
+              }
+            ],
+            "blocked_reason": null,
+            "error": null
+          },
+          "reviewer": {
+            "runner": "agy",
+            "model": "gemini-4-neon-high",
+            "tier": "smart",
+            "exit_code": 0,
+            "duration_sec": 466.56,
+            "verdict": "REQUEST_CHANGES",
+            "summary": "Strong netcode hardening overall across D1X and D2X—including span-based packet readers, rejoin object validation, _sockaddr explicit equality, display text sanitization, and 13 passing D1X/D2X Boost.Test cases—with clean builds and all 16 test suites passing. However, three major OOB/crash defects remain on untrusted packet paths (unchecked segment index in D2X multi_do_guided -> multi_object_warp_to_shortpos, untrusted buf[1] in multi_do_escape -> multi_make_player_ghost, and empty-span data[0] OOB read plus client queue-full OOB write in net_udp_noloss_add_queue_pkt), along with minor unchecked fields in multi.cpp. Requesting targeted fixes before approval.",
+            "acceptance_checks": [
+              {
+                "criterion": "All audited OOB/under-read/overflow defects in net_udp.cpp, multi.cpp, and multibot.cpp are fixed using bounds-checked spans and .check_untrusted() guards.",
+                "evidence": "Most audited defects in net_udp.cpp, multi.cpp, and multibot.cpp are well-fixed (including ACK sender validation, endlevel exact lengths, mdata upper bound, span-based game_info/object/tracker parsers, pdata ppn < N_players, player_deres uint8_t remote_created, and .check_untrusted() guards across wall/seg/player/trigger/object paths). However, three major OOB/crash defects remain on untrusted packet paths: (1) D2X multi_do_guided (similar/main/multi.cpp:3981-4000) passes unvalidated b.sp.segment to multi_object_warp_to_shortpos (similar/main/gameseg.cpp:1274-1278), calling unchecked vmsegptridx(segnum); (2) multi_do_escape (similar/main/multi.cpp:1997) passes untrusted wire byte buf[1] to multi_make_player_ghost() instead of validated pnum; (3) net_udp_process_mdata (similar/main/net_udp.cpp:5975-6027) passes an empty 0-byte subdata span (allowed by valid_mdata_size) into net_udp_noloss_add_queue_pkt where line 5649 reads data[0] out-of-bounds, and net_udp_noloss_add_queue_pkt lines 5634-5650 fall through without returning when a client's queue is full, writing out-of-bounds at UDP_mdata_queue[UDP_MDATA_STOR_QUEUE_SIZE].",
+                "passed": false
+              },
+              {
+                "criterion": "_sockaddr equality compares family, address bytes, and port explicitly without raw memcmp over padding.",
+                "evidence": "Verified common/main/multi.h:127-143 implements _sockaddr::operator== comparing sa_family, sin_port/sin_addr.s_addr (AF_INET), and sin6_port/sin6_addr.s6_addr (AF_INET6), returning false for default/AF_UNSPEC. Removed raw memcmp operator== in similar/main/net_udp.cpp and verified all stack/member _sockaddr instances in net_udp.cpp are value-initialized {}. Covered by unit test socket_endpoint_comparison_uses_address_family_ip_and_port.",
+                "passed": true
+              },
+              {
+                "criterion": "MULTI_MESSAGE is guaranteed NUL-terminated and callsigns strip control/newline/color characters.",
+                "evidence": "Verified copy_multiplayer_display_text in common/main/multi.h:88-109 strips CC_COLOR/CC_LSPACING (plus argument byte), control/newline/underline chars (< 0x20), and 0x7f, and zero-fills the remainder guaranteeing NUL-termination. Used by multi_do_message (similar/main/multi.cpp:1697-1698), multi_do_drop_marker (similar/main/multi.cpp:2365), udp_packet::read_callsign (common/main/net_udp_packet.h:221-228), and udp_packet::reader::text (common/main/net_udp_packet.h:64-81). Verified by network_text_is_terminated_and_display_controls_are_stripped.",
+                "passed": true
+              },
+              {
+                "criterion": "New Boost.Test unit tests exercise malformed/short/out-of-range packet inputs and pass.",
+                "evidence": "Verified common/unittest/net_udp_packet.cpp is built and executed for both D1X (test-net-udp-packet-d1x) and D2X (test-net-udp-packet-d2x). Ran both binaries directly with --log_level=test_suite and via scons check: all 13 test cases in each binary passed (mdata bounds, ACK validation, endlevel wire sizes, game_info reader/bounds, object entries, browser level formatting, roster validation, sound index limits, rejoin decoder checks, text sanitization, _sockaddr equality, and tracker parsing).",
+                "passed": true
+              },
+              {
+                "criterion": "Both D1X and D2X build cleanly with zero warnings-as-errors and all unit tests pass.",
+                "evidence": "Ran both verification commands: `scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0` (exit 0, d1x-rebirth.exe and d2x-rebirth.exe up to date) and `scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0 register_runtime_test_link_targets=1 check` (exit 0, zero warnings, all 16 Boost.Test executables passed with '*** No errors detected'). `git diff --check` exited 0 with no whitespace errors.",
+                "passed": true
+              }
+            ],
+            "issues": [
+              {
+                "description": "In D2X-Rebirth, multi_do_guided deserializes untrusted shortpos b.sp (including b.sp.segment) from a MULTI_GUIDED packet and passes it directly to multi_object_warp_to_shortpos (similar/main/gameseg.cpp:1274-1278), which calls vmsegptridx(segnum) without any bounds check. A remote peer with an active guided missile can send an out-of-range segment index (e.g. 0xFFFF) to trigger an immediate valptridx trap/crash or OOB Segments read on the host and all other clients.",
+                "file": "similar/main/multi.cpp",
+                "required_fix": "In multi_do_guided (lines 3981-4000), validate the deserialized segment index before calling multi_object_warp_to_shortpos: decode `const auto segnum = segnum_t{INTEL_SHORT(underlying_value(b.sp.segment))};` and return early if `!vmsegptridx.check_untrusted(segnum) || segnum >= Segments.get_count()` (or validate inside multi_object_warp_to_shortpos as well).",
+                "severity": "major"
+              },
+              {
+                "description": "In multi_do_escape (line 1997), `multi_make_player_ghost(buf[1])` passes the untrusted wire byte `buf[1]` instead of the validated sender `pnum`. A remote peer can send `buf[1] >= MAX_PLAYERS` or `buf[1] == Player_num` to trigger `Int3()` in multi_make_player_ghost, or send another player's slot (e.g., host slot 0 or an inactive slot >= N_players) to ghost another player or dereference an invalid player slot's objnum.",
+                "file": "similar/main/multi.cpp",
+                "required_fix": "Change line 1997 from `multi_make_player_ghost(buf[1]);` to `multi_make_player_ghost(pnum);`.",
+                "severity": "major"
+              },
+              {
+                "description": "Two OOB bugs in mdata queueing: (1) udp_packet::valid_mdata_size allows an empty 0-byte payload (data.size() == dataoffset), which net_udp_process_mdata passes as an empty subdata span to net_udp_noloss_add_queue_pkt (line 6026), where line 5649 unconditionally reads `data[0]` out-of-bounds on the empty span and queues a useless empty retransmit entry; (2) in net_udp_noloss_add_queue_pkt (lines 5634-5650), when a non-master client's reliable queue is full (UDP_mdata_queue_highest == UDP_MDATA_STOR_QUEUE_SIZE, e.g., if a malicious host stops ACKing), the `else` branch sets multi_quit_game=1 without returning, falling through to write out-of-bounds at `UDP_mdata_queue[UDP_MDATA_STOR_QUEUE_SIZE]`.",
+                "file": "similar/main/net_udp.cpp",
+                "required_fix": "(1) Return early in net_udp_process_mdata when `subdata.empty()` (after ACK validation if needed, or reject 0-byte payloads in net_udp_noloss_add_queue_pkt and guard `data.empty()` before accessing `data[0]` in con_printf); (2) add `return;` at the end of the non-master `else` branch in net_udp_noloss_add_queue_pkt (after `game_leave_menus();`) so it never indexes `UDP_mdata_queue[UDP_MDATA_STOR_QUEUE_SIZE]`.",
+                "severity": "major"
+              },
+              {
+                "description": "Remaining unchecked network field values in multi.cpp: (1) multi_do_player_inventory (line 5284) assigns `player_info.laser_level = laser_level{buf[count]};` without checking `<= DXX_MAXIMUM_LASER_LEVEL` (inconsistent with multi_do_fire and multi_do_player_deres); (2) multi_do_kill_host (line 1910) and multi_do_gmode_update (line 5211) assign untrusted bytes to `Bounty_target` without validating `< N_players` (inconsistent with multi_do_bounty); (3) multi_do_got_orb (line 4505) has a remotely triggerable `assert(game_mode_hoard(Game_mode))` in debug builds.",
+                "file": "similar/main/multi.cpp",
+                "required_fix": "In multi_do_player_inventory, validate `laser_level{buf[count]} <= DXX_MAXIMUM_LASER_LEVEL` before applying; in multi_do_kill_host and multi_do_gmode_update, only update Bounty_target when the wire value is `< N_players && vcplayerptr.check_untrusted(...)`; in multi_do_got_orb, replace `assert(game_mode_hoard(Game_mode))` with `if (!game_mode_hoard(Game_mode)) return;`.",
+                "severity": "minor"
+              }
+            ],
+            "blocked_reason": null,
+            "error": null
+          }
+        },
+        {
+          "attempt": 2,
+          "started_at": "2026-12-04T22:05:44Z",
+          "finished_at": "2026-12-04T22:18:18Z",
+          "log_dir": "C:\\progs\\dxx-rebirth-dedicated\\orchestrator\\runs\\P1-01\\attempt_2",
+          "implementor": {
+            "runner": "codex",
+            "model": "gpt-6.2-sol",
+            "tier": "smart",
+            "exit_code": 0,
+            "duration_sec": 343.77,
+            "status": "DONE",
+            "summary": "Hardened protocol v17 packet parsing for D1X-Rebirth and D2X-Rebirth. Fixed the reviewer findings in guided missile updates, escape handling, retransmit queue bounds, sound indices, and game-info validation. Rejoin decoding validates object and render data before updating live objects. Incoming callsigns are sanitized, chat is NUL-terminated, and socket equality compares family, IP, and port. Both games built without compiler warnings, and all 134 Boost.Test cases passed.",
+            "files_changed": [
+              "SConstruct",
+              "common/main/multi.h",
+              "common/main/net_udp_packet.h",
+              "common/main/net_udp_rejoin.h",
+              "common/main/player-callsign.h",
+              "common/unittest/net_udp_packet.cpp",
+              "common/unittest/ntstring.cpp",
+              "similar/main/multi.cpp",
+              "similar/main/multibot.cpp",
+              "similar/main/net_udp.cpp",
+              "similar/main/polyobj.cpp"
+            ],
+            "checks_run": [
+              {
+                "command": "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0",
+                "passed": true,
+                "notes": "Both game executables linked with zero compiler warnings."
+              },
+              {
+                "command": "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0 register_runtime_test_link_targets=1 check",
+                "passed": true,
+                "notes": "All 134 cases passed across 16 suites, including 13 packet regression cases per game. The existing PhysicsFS fixture required a rerun outside the sandbox."
+              },
+              {
+                "command": "git diff --check",
+                "passed": true,
+                "notes": "No whitespace errors."
+              }
+            ],
+            "blocked_reason": null,
+            "error": null
+          },
+          "reviewer": {
+            "runner": "agy",
+            "model": "gemini-4-neon-high",
+            "tier": "smart",
+            "exit_code": 0,
+            "duration_sec": 410.24,
+            "verdict": "APPROVE",
+            "summary": "Independent review of P1-01 verified all audited packet-parsing OOB, under-read, buffer-overflow, crash-trap, and address-comparison defects across net_udp.cpp, multi.cpp, multibot.cpp, multi.h, and polyobj.cpp for both D1X-Rebirth and D2X-Rebirth (protocol v17). All modified translation units compile cleanly for both D1X and D2X with -Werror, and all 16 Boost.Test suites (134 test cases, including 13 new packet regression tests per game) pass.",
+            "acceptance_checks": [
+              {
+                "criterion": "All audited OOB/under-read/overflow defects in net_udp.cpp, multi.cpp, and multibot.cpp are fixed using bounds-checked spans and .check_untrusted() guards.",
+                "evidence": "Inspected full git diff and surrounding code in similar/main/net_udp.cpp, common/main/net_udp_packet.h, common/main/net_udp_rejoin.h, similar/main/multi.cpp, similar/main/multibot.cpp, and similar/main/polyobj.cpp. Confirmed net_udp_noloss_got_ack validates sender_addr and indices via read_mdata_ack; net_udp_read_endlevel_packet enforces exact endlevel_h/endlevel_c sizes and valid_player; net_udp_process_mdata enforces valid_mdata_size (<= UPID_MDATA_BUF_SIZE) and net_udp_noloss_add_queue_pkt guards queue bounds/returns on client overflow; game_info_light, game_info_heavy, and read_object_packet use bounds-checked udp_packet::reader spans and udp_rejoin::decode_object validation; net_udp_process_pdata fixes ppn < N_players; udp_tracker_process_game uses bounded std::string_view; multi.cpp and multibot.cpp guard vmwallptr, vmsegptridx, vcplayerptr, gun_num, sound indices, objnum_remote_to_local, map_objnum_local_to_remote, multi_do_escape, multi_do_guided, and uint8_t remote_created <= MAX_NET_CREATE_OBJECTS in multi_do_player_deres.",
+                "passed": true
+              },
+              {
+                "criterion": "_sockaddr equality compares family, address bytes, and port explicitly without raw memcmp over padding.",
+                "evidence": "Verified _sockaddr::operator== in common/main/multi.h explicitly compares sa.sa_family, sin_port/sin_addr.s_addr (AF_INET), and sin6_port/sin6_addr.s6_addr (AF_INET6), returning false for other families; removed raw memcmp operator== from similar/main/net_udp.cpp; confirmed all stack/member _sockaddr instances in similar/main/net_udp.cpp are zero-initialized with {}.",
+                "passed": true
+              },
+              {
+                "criterion": "MULTI_MESSAGE is guaranteed NUL-terminated and callsigns strip control/newline/color characters.",
+                "evidence": "Verified copy_multiplayer_display_text in common/main/multi.h strips CC_COLOR/CC_LSPACING (and their parameter byte), CC_UNDERLINE, newlines, and all control chars (< 0x20 and 0x7f) while zero-filling through destination.end(). Confirmed usage in multi_do_message, multi_do_drop_marker, udp_packet::read_callsign (all network callsign/team_name entry points), and udp_packet::reader::text, plus NUL-termination in multi_send_message and unsigned-char cast in callsign_t::lower_predicate.",
+                "passed": true
+              },
+              {
+                "criterion": "New Boost.Test unit tests exercise malformed/short/out-of-range packet inputs and pass.",
+                "evidence": "Verified common/unittest/net_udp_packet.cpp registered in SConstruct for both D1X (test-net-udp-packet-d1x) and D2X (test-net-udp-packet-d2x) covering mdata bounds, mdata_ack validation, endlevel sizes/slots, game_info truncation/counts/levels/roster, object entry truncation/indices, rejoin polygon/vclip/state decoding, display text/callsign sanitization, _sockaddr equality with non-zero padding/flowinfo, sound bounds, and tracker field parsing. Both executables passed 13/13 test cases.",
+                "passed": true
+              },
+              {
+                "criterion": "Both D1X and D2X build cleanly with zero warnings-as-errors and all unit tests pass.",
+                "evidence": "Ran scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0 (exit 0; d1x-rebirth.exe and d2x-rebirth.exe present), independently compiled all 5 modified .cpp files for both DXX_BUILD_DESCENT=1 and DXX_BUILD_DESCENT=2 with full warning flags plus -Werror (exit 0, zero warnings), and ran scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0 register_runtime_test_link_targets=1 check (exit 0, all 16 suites / 134 test cases passed with zero errors).",
+                "passed": true
+              }
+            ],
+            "issues": [],
+            "blocked_reason": null,
+            "error": null
+          }
+        }
+      ]
+    },
+    {
+      "id": "P1-02",
+      "phase": "Phase 1: Netcode Hardening, Protocol v17 & Smoothing",
+      "title": "Server-Side Opcode Authorization, Per-IP Rate Limiting & DoS Caps",
+      "description": "Prevent malicious connected or unauthenticated clients from spoofing host commands, sniffing team chat, or starving/amplifying the server:\n1. Inspect and authorize every inner multiplayer_command_t on the host BEFORE relaying in net_udp_process_mdata:\n   - Reject/drop host-only opcodes received from non-host clients (MULTI_GMODE_UPDATE, MULTI_DO_BOUNTY, MULTI_KILL_HOST, MULTI_CONTROLCEN, MULTI_KILLGOALS, MULTI_HEARTBEAT, MULTI_FINISH_GAME, MULTI_SAVE_GAME, MULTI_RESTORE_GAME, MULTI_WALL_STATUS, MULTI_LIGHT, MULTI_START_TRIGGER, MULTI_SEISMIC, MULTI_STOLEN_ITEMS).\n   - Enforce Netgame.AllowedItems on MULTI_FIRE* and bound MULTI_ORB_BONUS / MULTI_CAPTURE_BONUS values.\n2. Route whisper and team chat privately on the host instead of broadcasting plaintext MULTI_MESSAGE to all peers.\n3. Cap packets drained per tick in net_udp_listen (e.g., max 256 packets/tick) so UDP floods cannot starve the main loop.\n4. Replace global static last_full_req_time / last_lite_req_time throttles with a bounded per-IP LRU token-bucket rate limiter so one sender cannot DoS queries for everyone.\n5. Add per-client PLP queue quota (kick abusive peer instead of kicking innocent peers on 1024-slot fill) and timeout on stalled mid-game object sync (Network_send_objects / VerifyPlayerJoined).\n6. Add Boost.Test unit tests for opcode authorization filter and per-IP rate limiter.",
+      "depends_on": [
+        "P1-01"
+      ],
+      "target_files": [
+        "similar/main/net_udp.cpp",
+        "similar/main/multi.cpp",
+        "common/main/net_udp.h",
+        "common/unittest/",
+        "SConstruct"
+      ],
+      "acceptance_criteria": [
+        "Host filters inner multiplayer_command_t opcodes BEFORE relaying; non-host clients cannot spoof host-only commands.",
+        "Whisper and team chat messages are only delivered to intended recipients.",
+        "net_udp_listen enforces a per-tick packet processing cap.",
+        "Query/join rate limiting is per-IP with bounded memory (LRU/fixed-size table), not global static timestamps.",
+        "Per-client PLP quota and object-sync timeout prevent a single stalled/spammy client from wedging or kicking innocent players.",
+        "Unit tests cover opcode filtering and per-IP token bucket behavior; D1X, D2X, and all tests pass."
+      ],
+      "verification_commands": [
+        "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0",
+        "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0 register_runtime_test_link_targets=1 check"
+      ],
+      "model_recommendations": {
+        "implementor": "smart",
+        "reviewer": "smart",
+        "rationale": "Authorization boundaries and anti-DoS logic require high security rigor."
+      },
+      "max_attempts": 3,
+      "status": "pending",
+      "attempts": 0,
+      "blocked_reason": null,
+      "history": []
+    },
+    {
+      "id": "P1-03",
+      "phase": "Phase 1: Netcode Hardening, Protocol v17 & Smoothing",
+      "title": "Fix Remote Ship Jitter Root Causes (Turnroll, Rotational Drag, Quaternion Overflow & Cadence)",
+      "description": "Eliminate the five concrete physics/math/timing bugs that cause remote ships to stutter and snap even on low-jitter links:\n1. Clear PF_TURNROLL on remote player ships (similar/main/multi.cpp multi_reset_player_object) and zero phys_info.turnroll in extract_quaternionpos (similar/main/gameseg.cpp), since sender's qpp.orient already includes bank/turnroll.\n2. In do_physics_sim_rot (similar/main/physics.cpp), skip the 2.5x uncompensated rotational drag decay for object::control_type::remote (or apply gentle damping) so angular velocity remains smooth between packets.\n3. Fix int16_t overflow in vms_quaternion_from_matrix (common/maths/vecmat.cpp:651-654) by clamping scaled components to [-32767, 32767] before casting to int16_t.\n4. Fix last_pdata_time cadence drift in similar/main/net_udp.cpp (advance by += interval with bounded catchup instead of = time), use high-res monotonic timing (SDL_GetPerformanceCounter / std::chrono::steady_clock) for packet pacing, and send pdata after local physics runs rather than mid-sleep in calc_frame_time.\n5. Prevent delayed reliable MULTI_POSITION packets from overwriting fresher upid::pdata unless an explicit teleport/reappear flag is set.\n6. Add a Boost.Test unit test in common/unittest/vecmat.cpp verifying vms_quaternion_from_matrix does not overflow or invert near-identity matrices.",
+      "depends_on": [
+        "P1-01"
+      ],
+      "target_files": [
+        "similar/main/multi.cpp",
+        "similar/main/gameseg.cpp",
+        "similar/main/physics.cpp",
+        "similar/main/net_udp.cpp",
+        "similar/main/game.cpp",
+        "common/maths/vecmat.cpp",
+        "common/unittest/vecmat.cpp"
+      ],
+      "acceptance_criteria": [
+        "Remote ships no longer have PF_TURNROLL set and turnroll is zeroed on extract_quaternionpos.",
+        "do_physics_sim_rot does not decay remote player rotvel at 2.5x drag between packets.",
+        "vms_quaternion_from_matrix clamps output components to [-32767, 32767] and unit tests verify identity and slightly-denormalized matrices round-trip without sign inversion.",
+        "pdata send cadence uses drift-free interval stepping and high-res monotonic timing.",
+        "Delayed MULTI_POSITION cannot regress a ship over a newer pdata update.",
+        "D1X, D2X, and all Boost.Test suites build and pass."
+      ],
+      "verification_commands": [
+        "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0",
+        "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0 register_runtime_test_link_targets=1 check"
+      ],
+      "model_recommendations": {
+        "implementor": "competent",
+        "reviewer": "competent",
+        "rationale": "Surgical, well-specified fixes with exact file locations and clear unit test verification."
+      },
+      "max_attempts": 3,
+      "status": "pending",
+      "attempts": 0,
+      "blocked_reason": null,
+      "history": []
+    },
+    {
+      "id": "P1-04",
+      "phase": "Phase 1: Netcode Hardening, Protocol v17 & Smoothing",
+      "title": "Protocol v17: Sequenced pdata_v2, Virtual Slot-0 Host, Full Mission Slugs & Vote/Mission Opcodes",
+      "description": "Bump MULTI_PROTO_VERSION from 16 to 17 (own web + native clients only) and establish the clean wire protocol needed for smoothing, dedicated hosting, dynamic map downloads, and voting:\n1. Support a virtual non-playing dedicated host in slot 0 (player_connection_status::dedicated_host) while preserving 8 playable player slots (MAX_PLAYERS = 9, slots 1..8 playable; slot 0 excluded from spawn points, kill matrix, kill-goal checks, bounty targets, team counts, and kmatrix wait).\n2. Upgrade upid::pdata to pdata_v2 (55 bytes): include uint16_t seq and uint32_t sender_ms alongside quaternionpos; raise MAX_PPS to 60 (default 40).\n3. Add mission slug (up to 64 chars) + 32-byte SHA-256 hash to game_info / sync packets (removing the 8-char ntstring<8> mission name limitation).\n4. Define and serialize/deserialize new outer packets with full bounds checking:\n   - upid::change_mission (mission_slug, levelnum, sha256, game_mode_flags)\n   - upid::vote_state (phase, seconds_remaining, options[slug, title, levelnum, vote_count], my_vote)\n   - upid::vote_cast (option_index)\n   - upid::server_notice (severity, text)\n5. Add Boost.Test round-trip serialization & bounds-check unit tests for all v17 packet formats.",
+      "depends_on": [
+        "P1-02",
+        "P1-03"
+      ],
+      "target_files": [
+        "common/main/fwd-player.h",
+        "common/main/multi.h",
+        "common/main/net_udp.h",
+        "similar/main/net_udp.cpp",
+        "similar/main/multi.cpp",
+        "similar/main/kmatrix.cpp",
+        "similar/main/gameseq.cpp",
+        "common/unittest/",
+        "SConstruct"
+      ],
+      "acceptance_criteria": [
+        "MULTI_PROTO_VERSION is bumped to 17; legacy v16 packets are cleanly rejected with version_deny.",
+        "Virtual slot-0 dedicated_host state is supported across net_udp, multi, gameseq, and kmatrix without breaking 8 playable slots.",
+        "upid::pdata carries uint16_t seq and uint32_t sender_ms, and rejects out-of-order/duplicate sequence numbers.",
+        "Full mission slug + SHA-256 hash and new upid::{change_mission, vote_state, vote_cast, server_notice} packets serialize/deserialize cleanly with strict bounds checks.",
+        "Unit tests verify v17 serialization/deserialization and sequence ordering; D1X, D2X, and all tests pass."
+      ],
+      "verification_commands": [
+        "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0",
+        "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0 register_runtime_test_link_targets=1 check"
+      ],
+      "model_recommendations": {
+        "implementor": "smart",
+        "reviewer": "smart",
+        "rationale": "Cross-cutting wire protocol and MAX_PLAYERS/slot-0 invariants affect many subsystems."
+      },
+      "max_attempts": 3,
+      "status": "pending",
+      "attempts": 0,
+      "blocked_reason": null,
+      "history": []
+    },
+    {
+      "id": "P1-05",
+      "phase": "Phase 1: Netcode Hardening, Protocol v17 & Smoothing",
+      "title": "FVI-Safe Predictive Dead-Reckoning & Exponential Error-Decay Ship Smoother",
+      "description": "Implement smooth 6DOF remote ship prediction and error decay without hurting victim-authoritative hitreg, MULTI_FIRE muzzle checks, or portal culling:\n1. Create RemoteShipSmoother (e.g., common/main/net_smooth.h + similar/main/net_smooth.cpp) tracked per remote player:\n   - Uses pdata_v2 seq + sender_ms to track RFC 3550 EWMA inter-arrival jitter.\n   - Estimates bounded acceleration from consecutive velocity deltas (clamped to max ship accel, zeroed on stale dt or teleport) and advances authoritative target pose via FVI-safe dead-reckoning.\n   - On packet arrival, computes pos_err = prev_render_pos - new_target_pos and shortest-arc orient_err_q = prev_render_q * conjugate(new_target_q).\n   - Hard-snaps (zeroes error) on teleports/respawns (|pos_err| > 20 * F1_0), first packet, or if FVI line-of-sight from prev_render_pos to new_target_pos hits a solid wall.\n   - Each render frame, exponentially decays pos_err and SLERPs orient_err_q toward identity with adaptive tau = clamp(base_smooth + 1.5 * jitter, 30ms, 120ms), clamping render_pos via FVI so ships never clip into walls.\n2. Add unified get_smoothed_render_pose(obj) helper used by draw_polygon_object, draw_cloaked_object, attached fireballs (render.cpp), HUD reticle names (gauges.cpp), and D2 headlights (lighting.cpp), while keeping portal segment lookup valid.\n3. Add CLI/debug flags (-net-smooth-ms, -net-debug-hud, -net-sim-lag, -net-sim-jitter, -net-sim-loss) to test smoothing quantitatively under artificial packet loss/jitter.\n4. Add comprehensive Boost.Test unit tests for RemoteShipSmoother (out-of-order rejection, jitter EWMA, exponential convergence, teleport snap, shortest-arc SLERP).",
+      "depends_on": [
+        "P1-04"
+      ],
+      "target_files": [
+        "common/main/net_smooth.h",
+        "similar/main/net_smooth.cpp",
+        "similar/main/net_udp.cpp",
+        "similar/main/object.cpp",
+        "similar/main/render.cpp",
+        "similar/main/gauges.cpp",
+        "similar/main/lighting.cpp",
+        "similar/misc/args.cpp",
+        "common/include/args.h",
+        "common/unittest/",
+        "SConstruct"
+      ],
+      "acceptance_criteria": [
+        "RemoteShipSmoother smoothly decays position and quaternion orientation errors with jitter-adaptive exponential time constant.",
+        "Large teleports and wall-crossing discrepancies snap immediately rather than lerping through geometry; render_pos is FVI-clamped inside valid mine space.",
+        "Renderer, cloaked ships, fireballs, HUD reticle labels, and D2 headlights all read the unified smoothed render pose without portal-culling pop-out.",
+        "Synthetic network impairment flags (-net-sim-lag/-jitter/-loss) and -net-debug-hud work cleanly.",
+        "Boost.Test unit tests verify smoother math, convergence, snap guards, and out-of-order handling; D1X, D2X, and all tests pass."
+      ],
+      "verification_commands": [
+        "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0",
+        "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0 register_runtime_test_link_targets=1 check"
+      ],
+      "model_recommendations": {
+        "implementor": "smart",
+        "reviewer": "smart",
+        "rationale": "6DOF quaternion/fixed-point prediction, FVI wall-clamping, and portal-culling invariants require deep spatial & netcode reasoning."
+      },
+      "max_attempts": 3,
+      "status": "pending",
+      "attempts": 0,
+      "blocked_reason": null,
+      "history": []
+    }
+  ]
+}

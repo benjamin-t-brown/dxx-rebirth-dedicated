@@ -1,0 +1,580 @@
+{
+  "version": 1,
+  "project": "dxx-rebirth-dedicated",
+  "notes": "Future phases (Phases 2-5) held in backlog until promoted into queue.json.",
+  "tasks": [
+    {
+      "id": "P2-01",
+      "phase": "Phase 2: Headless Linux Dedicated Server",
+      "title": "Add dedicated=1 Headless Build Target & Minimal Data Loader (D1X & D2X)",
+      "description": "Add a true headless dedicated-server build configuration (`dedicated=1` -> defines `DXX_DEDICATED=1`) producing `d1x-dedicated` and `d2x-dedicated` with zero display, GPU, or audio dependencies:\n1. SConstruct: when `dedicated=1`, skip OpenGL, GLU, SDL2 video/audio, SDL2_image, SDL2_mixer, libpng, and libmve; link only PhysicsFS + standard C++/POSIX/Winsock libs.\n2. Provide clean headless stubs for rendering/UI/audio/input (`gr_init`, `gr_flip`, `game_render_frame`, `gamefont_init`, `digi_init`, `show_titles`, `DoMenu`, `newmenu_do2`, `msgbox_error`) so fatal errors log cleanly to stderr and exit non-zero without GUI dialogs.\n3. Implement minimal headless data loading:\n   - D2 dedicated: load `descent2.hog`/`d2demo.hog` and `descent2.ham`/`d2demo.ham` while skipping all `.pig` texture files and `.s22`/`.s11` sound banks.\n   - D1 dedicated: load `descent.hog` and (for retail) only the game-table prefix of `descent.pig` (or `bitmaps.bin` for shareware), skipping bitmap pixel & sound PCM allocations.\n4. Disable symlink traversal in PhysicsFS (`PHYSFS_permitSymbolicLinks(0)`) when `DXX_DEDICATED=1`.\n5. Ensure `dedicated=1` builds cleanly for both D1X and D2X (and standard desktop SDL2 builds remain unaffected).",
+      "depends_on": [
+        "P1-04"
+      ],
+      "target_files": [
+        "SConstruct",
+        "common/arch/headless/",
+        "similar/main/inferno.cpp",
+        "similar/main/piggy.cpp",
+        "similar/main/bm.cpp",
+        "similar/misc/physfsx.cpp",
+        "common/misc/error.cpp"
+      ],
+      "acceptance_criteria": [
+        "`scons dedicated=1` builds both `d1x-dedicated` and `d2x-dedicated` with zero OpenGL/SDL2_image/SDL2_mixer/libpng dependencies.",
+        "Dedicated binaries start up and load shareware data (D1 `descent.hog`+`descent.pig`; D2 `d2demo.hog`+`d2demo.ham` without needing `d2demo.pig`) cleanly with zero display or audio device.",
+        "PHYSFS_permitSymbolicLinks(0) is enforced in dedicated builds.",
+        "Standard desktop SDL2 builds for D1X and D2X still compile cleanly and all Boost.Test suites pass."
+      ],
+      "verification_commands": [
+        "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres dedicated=1 lto=0 builddir=build-dedicated",
+        "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0",
+        "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0 register_runtime_test_link_targets=1 check"
+      ],
+      "model_recommendations": {
+        "implementor": "smart",
+        "reviewer": "competent",
+        "rationale": "Decoupling SConstruct and piggy/bm/inferno startup cleanly without breaking desktop builds needs careful architectural cuts."
+      },
+      "max_attempts": 3,
+      "status": "pending",
+      "attempts": 0,
+      "blocked_reason": null,
+      "history": []
+    },
+    {
+      "id": "P2-02",
+      "phase": "Phase 2: Headless Linux Dedicated Server",
+      "title": "Event-Driven Headless Server Loop, Virtual Slot-0 Hosting & Match Lifecycle",
+      "description": "Implement the autonomous dedicated server runtime loop and match state machine (`similar/main/dedicated.cpp` + `common/main/dedicated.h`):\n1. Load server configuration from JSON (`-server-config <path>`, e.g., game name, mode, mission pool, max players, PPS, playtime, kill goal, shareware/retail mode, admin socket path, UDP port).\n2. Event-driven socket polling (`epoll` on Linux / `poll`/`WSAPoll` fallback on Windows) with 1–5 ms tick cadence and immediate (<1 ms) relay of incoming `upid::pdata` and authorized `mdata` packets.\n3. Headless match state machine:\n   - `WaitingForPlayers`: low-CPU idle, answers queries/heartbeats, immediately transitions to `Playing` when the first player joins (no interactive lobby menu!).\n   - `Playing`: runs `GameProcessFrame()` (physics/powerups/bots/timers/multi_do_frame) with slot 0 as virtual `dedicated_host`.\n   - `Intermission`: triggers cleanly on kill goal, playtime limit, reactor destruction, or admin/vote trigger — NEVER deadlocks on 'Press ESC to Quit'.\n   - `LoadingMission`: unmounts old `.hog`, loads next mission/level, validates shareware-compatibility for shareware servers (rejecting retail-only levels at catalog scan), recomputes `segments_checksum`, and syncs connected players.\n4. Graceful shutdown on `SIGINT`/`SIGTERM` (disconnects players cleanly and flushes state/logs).",
+      "depends_on": [
+        "P2-01"
+      ],
+      "target_files": [
+        "common/main/dedicated.h",
+        "similar/main/dedicated.cpp",
+        "similar/main/inferno.cpp",
+        "similar/main/net_udp.cpp",
+        "similar/main/gameseq.cpp",
+        "similar/misc/args.cpp",
+        "common/include/args.h",
+        "SConstruct"
+      ],
+      "acceptance_criteria": [
+        "d1x-dedicated and d2x-dedicated boot from `-server-config`, bind UDP, and idle cleanly in WaitingForPlayers with low CPU.",
+        "Joining players immediately enter an active game with virtual slot-0 host (full 8 playable slots available).",
+        "Incoming pdata packets are relayed immediately on socket readiness rather than waiting for a frame-sleep timer.",
+        "End-of-level / kill-goal / playtime expiry transitions cleanly through Intermission into the next level/mission without hanging.",
+        "Shareware catalog validator flags/skips incompatible retail-only maps at startup; SIGINT/SIGTERM shuts down cleanly."
+      ],
+      "verification_commands": [
+        "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres dedicated=1 lto=0 builddir=build-dedicated",
+        "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0",
+        "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0 register_runtime_test_link_targets=1 check"
+      ],
+      "model_recommendations": {
+        "implementor": "smart",
+        "reviewer": "smart",
+        "rationale": "Autonomous server state machine, epoll event loop, and level/mission lifecycle transitions are core architecture."
+      },
+      "max_attempts": 3,
+      "status": "pending",
+      "attempts": 0,
+      "blocked_reason": null,
+      "history": []
+    },
+    {
+      "id": "P2-03",
+      "phase": "Phase 2: Headless Linux Dedicated Server",
+      "title": "Map Voting, RTV, Nominations & Seamless In-Game Mission Switching",
+      "description": "Implement Unreal Tournament-style map voting and seamless zero-disconnect mission switching:\n1. Server-side MapVote controller (`similar/main/mapvote.cpp` + `common/main/mapvote.h`):\n   - Configurable map pool, `vote_options_count` (default 6), `exclude_recent_maps` (default 3), `intermission_vote_sec` (default 20), `rtv_threshold` (default 0.51), `early_lock_threshold` (default 0.60), `allow_extend_current`.\n   - Mid-game chat commands intercepted by server: `/nominate <map>`, `/rtv`, `/vote <1..N>`, `/maps`.\n   - Builds intermission ballot (player nominations + random non-recent maps + optional Replay), broadcasts `upid::vote_state` + readable chat summary, tracks per-player votes (allowing vote changes), locks early on majority, resolves ties deterministically, falls back to rotation on 0 votes.\n2. Seamless `upid::change_mission` transition:\n   - Server loads winning mission + level, computes SHA-256 and `segments_checksum`, broadcasts `upid::change_mission(slug, levelnum, sha256, mode_flags)`.\n   - Client handler receives `upid::change_mission`, calls pluggable `ensure_mission_available(slug, sha256)` hook (local check on native; async HTTP download hook on Emscripten), unmounts previous `.hog`, loads new mission + level, and re-syncs with server without disconnecting.\n3. Add Boost.Test unit tests for MapVote logic (ballot exclusion of recent maps, RTV threshold, vote changing, early lock, tie-breaking, zero-vote rotation fallback).",
+      "depends_on": [
+        "P2-02"
+      ],
+      "target_files": [
+        "common/main/mapvote.h",
+        "similar/main/mapvote.cpp",
+        "similar/main/dedicated.cpp",
+        "similar/main/net_udp.cpp",
+        "similar/main/multi.cpp",
+        "similar/main/mission.cpp",
+        "common/unittest/",
+        "SConstruct"
+      ],
+      "acceptance_criteria": [
+        "MapVote handles /nominate, /rtv, /vote, /maps, recent-map exclusion, early majority lock, deterministic tie-breaking, and rotation fallback.",
+        "Server broadcasts upid::vote_state during intermission and transitions seamlessly via upid::change_mission.",
+        "Clients handle upid::change_mission cleanly, unloading the old mission HOG, invoking the ensure_mission_available hook, loading the new level, and resuming play without disconnecting.",
+        "Boost.Test unit tests thoroughly test MapVote state machine; D1X, D2X, dedicated, and test targets all pass."
+      ],
+      "verification_commands": [
+        "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres dedicated=1 lto=0 builddir=build-dedicated",
+        "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0",
+        "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0 register_runtime_test_link_targets=1 check"
+      ],
+      "model_recommendations": {
+        "implementor": "competent",
+        "reviewer": "smart",
+        "rationale": "Vote state machine is straightforward; smart reviewer verifies edge cases in mission unload/reload and sync recovery."
+      },
+      "max_attempts": 3,
+      "status": "pending",
+      "attempts": 0,
+      "blocked_reason": null,
+      "history": []
+    },
+    {
+      "id": "P2-04",
+      "phase": "Phase 2: Headless Linux Dedicated Server",
+      "title": "JSON-RPC Admin Control Socket, Persistent Banlist & In-Game /admin Commands",
+      "description": "Implement the complete server administration surface on `dxx-dedicated`:\n1. Local newline-delimited JSON-RPC control server over Unix domain socket (Linux) / localhost loopback (Windows) in `similar/main/admin_rpc.cpp`:\n   - Read methods: `status`, `players`, `maps`, `rotation`, `rules`, `bans`, `vote_status`, `recent_events`.\n   - Mutation methods: `switch_map(slug, level, mode?)`, `queue_next_map(slug, level)`, `set_rotation(list)`, `restart_level`, `end_level`, `kick(slot_or_name, reason)`, `ban(slot_or_ip, duration_sec, reason)`, `unban(ip)`, `move_team(slot_or_name, team)`, `mute(slot_or_name, bool)`, `set_rules(patch)`, `say(message)`.\n2. Persistent IP/CIDR banlist (`bans.json` in writable state dir) with expiration support, checked immediately at join/packet ingress.\n3. In-game `/admin` chat commands intercepted by the server BEFORE relay (never leaked to other players!):\n   - `/admin login <password>` (constant-time compare against configured hash/secret, per-client brute-force backoff).\n   - `/admin map`, `/admin nextmap`, `/admin kick`, `/admin ban`, `/admin move`, `/admin mute`, `/admin say`, `/admin restart`, `/admin endlevel`.\n4. Add unit tests for banlist matching/expiry, JSON-RPC dispatch, and `/admin` command parsing + credential stripping.",
+      "depends_on": [
+        "P2-03"
+      ],
+      "target_files": [
+        "common/main/admin_rpc.h",
+        "similar/main/admin_rpc.cpp",
+        "similar/main/dedicated.cpp",
+        "similar/main/net_udp.cpp",
+        "similar/main/multi.cpp",
+        "common/unittest/",
+        "SConstruct"
+      ],
+      "acceptance_criteria": [
+        "JSON-RPC admin socket exposes all listed read and mutation methods with strict input validation.",
+        "Bans persist to bans.json, support temporary and permanent durations, and block banned IPs at ingress.",
+        "In-game /admin login and commands are stripped before chat relay (passwords never broadcast to other players) and brute-force rate-limited.",
+        "Unit tests cover banlist expiry/matching, JSON-RPC commands, and /admin parsing; all builds and tests pass."
+      ],
+      "verification_commands": [
+        "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres dedicated=1 lto=0 builddir=build-dedicated",
+        "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0",
+        "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0 register_runtime_test_link_targets=1 check"
+      ],
+      "model_recommendations": {
+        "implementor": "competent",
+        "reviewer": "smart",
+        "rationale": "Admin commands and auth handling need smart review to ensure zero credential leaks or command-injection flaws."
+      },
+      "max_attempts": 3,
+      "status": "pending",
+      "attempts": 0,
+      "blocked_reason": null,
+      "history": []
+    },
+    {
+      "id": "P3-01",
+      "phase": "Phase 3: Emscripten Web Port (D1X & D2X)",
+      "title": "Cross-Compile PhysicsFS 3.2.0 & Add emscripten Build Target to SConstruct",
+      "description": "Set up the Emscripten build pipeline using the installed emsdk (Clang 23):\n1. Create `contrib/emscripten/build_physfs.py` (cross-platform Windows/Linux) to fetch/build static `libphysfs.a` (v3.2.0) via `emcmake cmake` with `PHYSFS_BUILD_SHARED=OFF`, `PHYSFS_ARCHIVE_HOG=ON`, `PHYSFS_ARCHIVE_MVL=ON`, `PHYSFS_ARCHIVE_ZIP=ON`.\n2. Add `emscripten` to `host_platform` in `SConstruct` with `EmscriptenPlatformSettings`:\n   - No `-pthread`, `PROGSUFFIX='.js'`, `host_endian='little'`, `words_need_alignment=0`, `opengles=1`, `sdl2=1`.\n   - Emscripten port flags: `-sUSE_SDL=2`, `-sUSE_SDL_MIXER=2`, `-sUSE_LIBPNG=1`, `-sUSE_ZLIB=1` (and `-sUSE_SDL_IMAGE=2` or a ~50-line native PCX decoder in `similar/2d/pcx.cpp` so PCX menus/briefings work reliably without external image-format plugin issues).\n   - Clean SConf handling for `em++` under `-Werror` and `SDL_VIDEO_OPENGL_ES2`.\n3. Fix wasm32 compile blockers:\n   - Guard `<EGL/egl.h>`, `<X11/Xlib.h>`, `<X11/Xutil.h>`, `<SDL_syswm.h>` in `similar/arch/ogl/gr.cpp:57-62` under `#if DXX_USE_OGLES && SDL_MAJOR_VERSION == 1`.\n   - Guard `glReadBuffer`/`GL_DRAW_BUFFER` in `similar/main/state.cpp:1371-1372` and `similar/main/game.cpp:1032` under `#if !DXX_USE_OGLES`.\n   - Guard inline `asm(\"\" :: \"rm\" (...))` in `common/include/valptridx.h` and `SConstruct:2017` for `__EMSCRIPTEN__`.\n   - Guard `nanosleep` in `d2x-rebirth/libmve/mveplay.cpp:192` for `__EMSCRIPTEN__`.",
+      "depends_on": [
+        "P1-05"
+      ],
+      "target_files": [
+        "contrib/emscripten/build_physfs.py",
+        "SConstruct",
+        "similar/arch/ogl/gr.cpp",
+        "similar/main/state.cpp",
+        "similar/main/game.cpp",
+        "similar/2d/pcx.cpp",
+        "common/include/valptridx.h",
+        "d2x-rebirth/libmve/mveplay.cpp"
+      ],
+      "acceptance_criteria": [
+        "contrib/emscripten/build_physfs.py produces a static wasm32 libphysfs.a with HOG, MVL, and ZIP archive support.",
+        "SConstruct configures and compiles all C++23 object files for both D1X and D2X under em++ without compile errors.",
+        "Native MSYS2 Windows D1X/D2X builds and Boost.Test suites remain completely unbroken."
+      ],
+      "verification_commands": [
+        "python contrib/emscripten/build_physfs.py",
+        "scons -j8 host_platform=emscripten sdl2=1 opengles=1 lto=0 builddir=build-wasm",
+        "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0 register_runtime_test_link_targets=1 check"
+      ],
+      "model_recommendations": {
+        "implementor": "competent",
+        "reviewer": "competent",
+        "rationale": "Well-enumerated build-system wiring and surgical #ifdef compile fixes."
+      },
+      "max_attempts": 3,
+      "status": "pending",
+      "attempts": 0,
+      "blocked_reason": null,
+      "history": []
+    },
+    {
+      "id": "P3-02",
+      "phase": "Phase 3: Emscripten Web Port (D1X & D2X)",
+      "title": "Asyncify Main Loop, rAF Frame Pacing, IDBFS Storage & Stage-1 Browser Boot",
+      "description": "Make both D1X and D2X link, boot, render, and play cleanly in a browser:\n1. Link with `-sASYNCIFY` (plus initial `ASYNCIFY_STACK_SIZE` tuning) and yield once per frame to `requestAnimationFrame` at the end of `event_process()` / `gr_flip()`.\n2. Adapt `calc_frame_time()` (`similar/main/game.cpp:645-671`) and `timer_delay_bound()` (`common/arch/sdl/timer.cpp:54-77`) under `#ifdef __EMSCRIPTEN__` so they never busy-spin, clamp `FrameTime` safely across tab switches, and yield cleanly via Asyncify.\n3. Mount `IDBFS` at `/data` (passed via `-hogdir /data`) and `/home/web` (for `.d{1,2}x-rebirth/` pilots, configs, and downloaded `missions/`), syncing `IDBFS` before `PHYSFSX_init` and on config/pilot/map saves.\n4. Enable `-sLEGACY_GL_EMULATION=1` temporarily as Stage-1 bring-up, create a minimal dev HTML test page (`contrib/emscripten/dev.html`) to verify D1X and D2X boot to main menu and play a shareware level end-to-end.",
+      "depends_on": [
+        "P3-01"
+      ],
+      "target_files": [
+        "SConstruct",
+        "common/arch/sdl/event.cpp",
+        "common/arch/sdl/timer.cpp",
+        "similar/main/game.cpp",
+        "similar/main/inferno.cpp",
+        "similar/misc/physfsx.cpp",
+        "contrib/emscripten/dev.html"
+      ],
+      "acceptance_criteria": [
+        "Both d1x-rebirth.js/.wasm and d2x-rebirth.js/.wasm link cleanly with Emscripten and Asyncify.",
+        "No busy-wait loops hang the browser main thread in menus, titles, briefings, or gameplay.",
+        "IDBFS mounts and persists /data and /home/web/.d{1,2}x-rebirth across reloads.",
+        "D1X and D2X boot cleanly in a headless/local browser check without fatal JS/WASM exceptions."
+      ],
+      "verification_commands": [
+        "scons -j8 host_platform=emscripten sdl2=1 opengles=1 lto=0 builddir=build-wasm",
+        "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0"
+      ],
+      "model_recommendations": {
+        "implementor": "smart",
+        "reviewer": "competent",
+        "rationale": "Asyncify unwind/rewind across ~98 modal loops and IDBFS startup ordering require careful engineering."
+      },
+      "max_attempts": 3,
+      "status": "pending",
+      "attempts": 0,
+      "blocked_reason": null,
+      "history": []
+    },
+    {
+      "id": "P3-03",
+      "phase": "Phase 3: Emscripten Web Port (D1X & D2X)",
+      "title": "Production GLES 2.0 / WebGL 1.0 Shader Renderer",
+      "description": "Replace the legacy GLES 1.1 fixed-function pipeline (`-sLEGACY_GL_EMULATION=1`) with a clean, fast native GLES 2.0 / WebGL 1.0 shader backend (`DXX_USE_OGLES2`):\n1. Create a minimal shader/matrix/VBO module (`common/arch/ogl/gles2_state.h` + `common/arch/ogl/gles2_state.cpp`):\n   - Two GLSL ES 1.00 shader programs: textured (`a_pos`, `a_color`, `a_uv`, `u_mvp`, `u_tex`, `u_alpha_threshold` with `if (c.a < u_alpha_threshold) discard;`) and untextured color.\n   - Lightweight 4x4 matrix stack (`ortho`, `frustum`/`perspective`, `translate`, `scale`, `load_matrix`, `push`, `pop`).\n   - Dynamic streaming VBO (`GL_ARRAY_BUFFER`, `GL_STREAM_DRAW`) replacing client-side vertex arrays.\n2. Update the ~10 draw functions in `similar/arch/ogl/gr.cpp` and `similar/arch/ogl/ogl.cpp` to target GLES 2.0 when `DXX_USE_OGLES2` is active:\n   - Request `SDL_GL_CONTEXT_PROFILE_ES` major=2 minor=0.\n   - Replace `GL_GENERATE_MIPMAP` with `glGenerateMipmap(GL_TEXTURE_2D)` after `glTexImage2D`.\n   - Wrap `glAlphaFunc` in `similar/main/render.cpp:1712,1714` into `ogl_set_alpha_test(float)`.\n3. Remove `-sLEGACY_GL_EMULATION=1` from the Emscripten link flags and verify clean WebGL rendering of 3D mines, grates/doors (alpha cutoff), HUD/fonts, automap, and menus in both D1X and D2X.",
+      "depends_on": [
+        "P3-02"
+      ],
+      "target_files": [
+        "common/arch/ogl/gles2_state.h",
+        "common/arch/ogl/gles2_state.cpp",
+        "common/include/d_gl.h",
+        "similar/arch/ogl/gr.cpp",
+        "similar/arch/ogl/ogl.cpp",
+        "similar/main/render.cpp",
+        "SConstruct"
+      ],
+      "acceptance_criteria": [
+        "Emscripten builds link and run with native WebGL/GLES2 (`-sLEGACY_GL_EMULATION=1` removed).",
+        "All 2D/3D primitives, textured geometry, alpha-tested grates/doors, HUD, fonts, and mipmaps render via GLSL ES 1.00 shaders and streaming VBOs with zero WebGL validation errors.",
+        "Desktop OpenGL builds for D1X and D2X remain completely unaffected and pass all tests."
+      ],
+      "verification_commands": [
+        "scons -j8 host_platform=emscripten sdl2=1 opengles=1 lto=0 builddir=build-wasm",
+        "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0",
+        "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0 register_runtime_test_link_targets=1 check"
+      ],
+      "model_recommendations": {
+        "implementor": "smart",
+        "reviewer": "smart",
+        "rationale": "Shader/matrix math, alpha-test grates, texture formats, and WebGL state correctness benefit from smart implementation and review."
+      },
+      "max_attempts": 3,
+      "status": "pending",
+      "attempts": 0,
+      "blocked_reason": null,
+      "history": []
+    },
+    {
+      "id": "P3-04",
+      "phase": "Phase 3: Emscripten Web Port (D1X & D2X)",
+      "title": "Browser Input (Pointer Lock, Mouse Wheel) & WebAudio / Static ADLMIDI Polish",
+      "description": "Make browser controls and audio feel native:\n1. Add proper `SDL_MOUSEWHEEL` handling in `common/arch/sdl/event.cpp` and `common/arch/sdl/mouse.cpp` so mouse wheel bindings work in browsers and modern SDL2.\n2. Handle browser Pointer Lock cleanly: request pointer lock on canvas click during gameplay, listen to `pointerlockchange`, and avoid fighting browser `Esc` unlock vs Descent's pause menu (expose clean focus/pause hook to JS shell).\n3. Resume WebAudio `AudioContext` on first user click/keydown so SFX never stay muted after page load.\n4. Add optional `adlmidi=static` support in `SConstruct` / `common/music/` (or clean OGG/SFX fallback) so `.hmp` Descent music can play via OPL3 synthesis in WebAssembly without system MIDI soundfonts.",
+      "depends_on": [
+        "P3-03"
+      ],
+      "target_files": [
+        "common/arch/sdl/event.cpp",
+        "common/arch/sdl/mouse.cpp",
+        "common/arch/sdl/key.cpp",
+        "similar/arch/sdl/digi_mixer.cpp",
+        "common/music/",
+        "SConstruct",
+        "contrib/emscripten/"
+      ],
+      "acceptance_criteria": [
+        "Mouse wheel events work properly under SDL2 (both web and native).",
+        "Canvas click engages Pointer Lock smoothly and Esc unlock transitions cleanly without stuck inputs.",
+        "WebAudio SFX plays reliably after first user interaction.",
+        "D1X/D2X wasm and native builds compile cleanly and tests pass."
+      ],
+      "verification_commands": [
+        "scons -j8 host_platform=emscripten sdl2=1 opengles=1 lto=0 builddir=build-wasm",
+        "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0 register_runtime_test_link_targets=1 check"
+      ],
+      "model_recommendations": {
+        "implementor": "competent",
+        "reviewer": "competent",
+        "rationale": "Focused SDL2/browser UX and audio polish with low architectural risk."
+      },
+      "max_attempts": 3,
+      "status": "pending",
+      "attempts": 0,
+      "blocked_reason": null,
+      "history": []
+    },
+    {
+      "id": "P4-01",
+      "phase": "Phase 4: Web Networking, Go Gateway, Map Downloads & Browser Shell",
+      "title": "Datagram net_transport Abstraction & Emscripten Binary WebSocket Client Transport",
+      "description": "Decouple `net_udp.cpp` from raw POSIX/Winsock sockets so the same v17 protocol runs seamlessly over UDP (native), local IPC (dedicated <-> gateway), and browser transports (WebSocket first, WebRTC in P5-01):\n1. Introduce `common/main/net_transport.h` with a minimal datagram interface (`open`, `close`, `send_packet(peer_id, span)`, `recv_packet(out_peer_id, out_buf)`, `poll_fd`).\n2. Implement three backends:\n   - `UdpTransport` (existing native UDP socket behavior, dual-stack clean).\n   - `GatewayIpcTransport` (Unix datagram/stream-framed socket between `dxx-dedicated` and `dxx-gateway`, tagging each datagram with a `client_session_id` + client IP metadata so banlist and rate limiting work identically for web and native clients!).\n   - `EmscriptenWebTransport` (JS bridge in `contrib/emscripten/net_transport.js` sending/receiving binary WebSocket `wss://` datagrams into a lock-free ring buffer polled by `net_udp_listen`, with a transport slot ready for WebRTC DataChannels).\n3. Expose C/JS entry point `dxx_web_connect_server(ws_url, callsign)` so clicking 'Join' in the Web Server Browser connects directly into a match without DOS-style IP typing.\n4. Add Boost.Test unit tests for datagram framing and transport dispatch.",
+      "depends_on": [
+        "P2-04",
+        "P3-03"
+      ],
+      "target_files": [
+        "common/main/net_transport.h",
+        "similar/main/net_transport_udp.cpp",
+        "similar/main/net_transport_ipc.cpp",
+        "similar/main/net_transport_web.cpp",
+        "contrib/emscripten/net_transport.js",
+        "similar/main/net_udp.cpp",
+        "similar/main/dedicated.cpp",
+        "common/unittest/",
+        "SConstruct"
+      ],
+      "acceptance_criteria": [
+        "net_udp.cpp sends/receives all packets through net_transport without direct raw socket calls scattered across protocol logic.",
+        "dxx-dedicated simultaneously accepts native UDP clients and bridged web clients via GatewayIpcTransport with real client IP attribution.",
+        "Emscripten builds compile with use_udp=1 enabled using EmscriptenWebTransport (wss://) and expose dxx_web_connect_server.",
+        "Unit tests verify framing/edge cases; native, dedicated, and Emscripten builds all succeed."
+      ],
+      "verification_commands": [
+        "scons -j8 host_platform=emscripten sdl2=1 opengles=1 use_udp=1 lto=0 builddir=build-wasm",
+        "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres dedicated=1 lto=0 builddir=build-dedicated",
+        "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0 register_runtime_test_link_targets=1 check"
+      ],
+      "model_recommendations": {
+        "implementor": "smart",
+        "reviewer": "smart",
+        "rationale": "Cross-boundary C++/JS/IPC transport abstraction with IP attribution and ring-buffer framing."
+      },
+      "max_attempts": 3,
+      "status": "pending",
+      "attempts": 0,
+      "blocked_reason": null,
+      "history": []
+    },
+    {
+      "id": "P4-02",
+      "phase": "Phase 4: Web Networking, Go Gateway, Map Downloads & Browser Shell",
+      "title": "Build Go dxx-gateway Core: WebSocket Bridge, Server Browser Registry & Map Download API",
+      "description": "Create the memory-safe Go edge service under `gateway/`:\n1. Initialize `gateway/go.mod` with minimal audited dependencies (e.g., `coder/websocket` or `gorilla/websocket`, stdlib `net/http`, `crypto/sha256`).\n2. WebSocket Datagram Bridge (`/ws/game/{server_id}`):\n   - Enforces origin checks, max concurrent connections, per-IP connection/packet rate limits, max frame size (1024 B), and forwards datagrams to the target `dxx-dedicated` IPC socket with verified client IP.\n3. Server Browser & Multi-Server Registry API:\n   - Polls configured `dxx-dedicated` admin/status sockets (and accepts optional authenticated server heartbeats) to serve `GET /api/servers` (game d1x/d2x, mode, mission slug/title/sha256, players/max, player list, pings, shareware tag, ws_url) + `GET /api/ping` for client RTT measurement.\n4. Safe Map / Mission Catalog & Download API:\n   - Scans read-only `/data/missions/` at startup, validates `.msn`/`.mn2` + `.hog` (`DHF` magic, strict sanitized slug regex, max file size cap, no symlink escapes), computes SHA-256 hashes.\n   - Serves `GET /api/missions`, `GET /api/missions/{slug}/manifest.json`, and `GET /api/missions/{slug}/files/{filename}` strictly from the pre-validated allowlist with `ETag` and `Cache-Control` headers (zero path traversal possible!).\n5. Write comprehensive Go unit/HTTP tests covering WS bridging, rate limiting, server registry, and path-traversal/symlink rejection.",
+      "depends_on": [
+        "P4-01"
+      ],
+      "target_files": [
+        "gateway/go.mod",
+        "gateway/go.sum",
+        "gateway/cmd/dxx-gateway/main.go",
+        "gateway/internal/bridge/",
+        "gateway/internal/registry/",
+        "gateway/internal/missions/",
+        "gateway/internal/rpcclient/"
+      ],
+      "acceptance_criteria": [
+        "Go gateway compiles cleanly (`go build ./...`) and all Go unit tests (`go test -race ./...`) pass.",
+        "WebSocket bridge enforces frame size limits, origin checks, and per-IP rate limits while forwarding datagrams to dxx-dedicated.",
+        "GET /api/servers returns live server metadata and player lists.",
+        "Map download API serves only validated catalog files with SHA-256 manifests and rejects all path traversal / symlink / oversize inputs in tests."
+      ],
+      "verification_commands": [
+        "cd gateway && go test -race ./...",
+        "cd gateway && go build ./cmd/dxx-gateway"
+      ],
+      "model_recommendations": {
+        "implementor": "competent",
+        "reviewer": "smart",
+        "rationale": "Standard Go HTTP/WS service; smart reviewer audits path-traversal, origin checks, and rate-limiter correctness."
+      },
+      "max_attempts": 3,
+      "status": "pending",
+      "attempts": 0,
+      "blocked_reason": null,
+      "history": []
+    },
+    {
+      "id": "P4-03",
+      "phase": "Phase 4: Web Networking, Go Gateway, Map Downloads & Browser Shell",
+      "title": "Build Unreal Tournament-Style Web Admin Dashboard in dxx-gateway",
+      "description": "Add a secure, responsive Unreal Tournament-style Web Admin interface embedded in `dxx-gateway` (`embed.FS`):\n1. Authentication & Security (`gateway/internal/admin/`):\n   - Admin routes live under `/admin/` (optionally bindable to a separate admin listener port).\n   - Password auth verified with Argon2id (or bearer API token for CLI/automation), HttpOnly/SameSite=Strict session cookies, CSRF token on state-changing requests, login brute-force rate limiting, and structured JSON audit log of every admin action.\n2. Backend Admin API proxying to `dxx-dedicated` JSON-RPC:\n   - Live match & player status, kick, temp/perm ban, unban, move team, mute, send server announcement.\n   - Map browser (from validated catalog), Switch Map Now, Queue Next Map, edit rotation playlist, restart level, trigger intermission/vote.\n   - Live rule editor (game name, mode, playtime, kill goal, max players, PPS, allowed items, mouselook, friendly fire, map vote settings).\n3. Embedded clean HTML/CSS/JS dashboard (`gateway/web/admin/`) with live polling/SSE updates.\n4. Add Go tests for auth enforcement, CSRF rejection, brute-force lockout, and admin RPC proxying.",
+      "depends_on": [
+        "P4-02"
+      ],
+      "target_files": [
+        "gateway/internal/admin/",
+        "gateway/web/admin/",
+        "gateway/cmd/dxx-gateway/main.go"
+      ],
+      "acceptance_criteria": [
+        "All /admin/api/* endpoints require valid authentication and reject unauthenticated or CSRF-missing mutation requests.",
+        "Dashboard displays live match state, scoreboard, chat/events, and provides working controls for map switching, rotation, rules, kick/ban/move/mute, and announcements.",
+        "Every admin mutation writes an audit log entry.",
+        "`go test -race ./...` passes with full auth/CSRF/API test coverage."
+      ],
+      "verification_commands": [
+        "cd gateway && go test -race ./...",
+        "cd gateway && go build ./cmd/dxx-gateway"
+      ],
+      "model_recommendations": {
+        "implementor": "competent",
+        "reviewer": "smart",
+        "rationale": "Web Admin UI + auth middleware; smart reviewer verifies auth, session security, CSRF, and input validation."
+      },
+      "max_attempts": 3,
+      "status": "pending",
+      "attempts": 0,
+      "blocked_reason": null,
+      "history": []
+    },
+    {
+      "id": "P4-04",
+      "phase": "Phase 4: Web Networking, Go Gateway, Map Downloads & Browser Shell",
+      "title": "Build Browser Web Shell: Server Browser, Shareware IDBFS Loader, On-Demand Map Downloader & Vote HUD",
+      "description": "Create the player-facing web application (`web/` embedded/served by `dxx-gateway`) wrapping the D1X and D2X Emscripten WASM modules:\n1. Game Selector & Shareware Data Loader:\n   - Lets players choose Descent 1 (D1X) or Descent 2 (D2X).\n   - Automatically checks `IDBFS` `/data/` for required shareware files (`descent.hog`+`descent.pig` or `d2demo.hog`+`d2demo.ham`+`d2demo.pig`); if missing, provides a 1-click download/cache flow with progress bar & SHA-256 verification from configurable gateway/CDN shareware URLs.\n2. Web Server Browser:\n   - Polls `GET /api/servers`, measures RTT via `GET /api/ping`, supports search/filter by game (D1/D2), mode, players, and displays current map + player roster.\n   - Clicking 'Join' boots/connects the WASM engine via `dxx_web_connect_server`.\n3. Seamless On-Demand Map Downloader (`EM_ASYNC_JS` bridge `dxx_web_download_mission`):\n   - Triggered automatically on initial join or mid-game `upid::change_mission` whenever a mission slug/SHA-256 is missing from `/home/web/.d{1,2}x-rebirth/missions/`.\n   - Fetches `/api/missions/{slug}/manifest.json` + files, verifies SHA-256 via `crypto.subtle.digest`, writes to Emscripten FS, syncs `IDBFS`, shows a non-jarring progress overlay, and hands control back to C++ for instant live PhysicsFS mount (no page reload!).\n4. Interactive Map Vote & Notification Overlay:\n   - Receives `upid::vote_state` events pushed from WASM -> JS to display clickable 1..6 map vote cards with live tally bars and countdown timer (sending `upid::vote_cast` back into WASM), plus server notice toasts and callsign/smoothing settings.",
+      "depends_on": [
+        "P3-04",
+        "P4-02"
+      ],
+      "target_files": [
+        "web/",
+        "contrib/emscripten/net_transport.js",
+        "similar/main/mission.cpp",
+        "similar/main/net_udp.cpp",
+        "gateway/cmd/dxx-gateway/main.go"
+      ],
+      "acceptance_criteria": [
+        "Players can load D1X or D2X shareware data into IDBFS in one click with progress and SHA-256 verification.",
+        "Server browser lists live servers from /api/servers, shows RTT and player counts, and joins directly into a match.",
+        "Missing custom maps are automatically downloaded, SHA-256 verified, cached in IDBFS, and mounted in PhysicsFS without restarting the WASM module.",
+        "Map vote overlay renders live ballot tallies and submits votes seamlessly into the running game."
+      ],
+      "verification_commands": [
+        "scons -j8 host_platform=emscripten sdl2=1 opengles=1 use_udp=1 lto=0 builddir=build-wasm",
+        "cd gateway && go test -race ./..."
+      ],
+      "model_recommendations": {
+        "implementor": "competent",
+        "reviewer": "competent",
+        "rationale": "Well-scoped frontend shell + EM_ASYNC_JS glue on top of established gateway APIs."
+      },
+      "max_attempts": 3,
+      "status": "pending",
+      "attempts": 0,
+      "blocked_reason": null,
+      "history": []
+    },
+    {
+      "id": "P5-01",
+      "phase": "Phase 5: WebRTC DataChannels, Hardened Linux Docker & Verification",
+      "title": "Add WebRTC DataChannel Transport (pion/webrtc Single-Port UDPMux + Browser Client)",
+      "description": "Upgrade web multiplayer transport with low-latency unordered/unreliable WebRTC DataChannels while keeping `wss://` as signaling and automatic fallback:\n1. Go `dxx-gateway` (`gateway/internal/webrtc/`):\n   - Integrate `github.com/pion/webrtc/v4` with a single-port `ice.NewUDPMuxDefault` (configurable e.g. UDP `:3478` or `:42425`) so Docker only needs one UDP port exposed!\n   - Expose SDP offer/answer + ICE candidate signaling over the existing `/ws/game/{server_id}` WebSocket.\n   - Open two channels or one unordered/unreliable channel (`ordered: false, maxRetransmits: 0`) for `upid::pdata` / unreliable packets and reliable channel (or `wss://`) for reliable control traffic, enforcing the same per-IP rate limits and 1024 B max datagram size.\n2. Browser JS transport (`contrib/emscripten/net_transport.js`):\n   - Establish `RTCPeerConnection` alongside the `wss://` session; transparently upgrade outbound/inbound datagrams to the unordered DataChannel once `open`, and fall back automatically to `wss://` if ICE fails or times out (e.g., 3s).\n   - Display active transport badge (`WebRTC` vs `WSS Fallback`) + RTT/jitter in the Web Shell HUD.\n3. Add Go integration tests verifying SDP signaling, DataChannel datagram relay, and WSS fallback.",
+      "depends_on": [
+        "P4-04"
+      ],
+      "target_files": [
+        "gateway/go.mod",
+        "gateway/go.sum",
+        "gateway/internal/webrtc/",
+        "gateway/internal/bridge/",
+        "contrib/emscripten/net_transport.js",
+        "web/"
+      ],
+      "acceptance_criteria": [
+        "pion/webrtc runs over a single muxed UDP port suitable for Docker deployment.",
+        "Browser clients automatically upgrade to unordered/unreliable WebRTC DataChannels and fall back cleanly to wss:// when UDP/ICE is blocked.",
+        "Per-IP rate limits and max datagram bounds apply identically to WebRTC and WebSocket packets.",
+        "Go tests (`go test -race ./...`) verify signaling, DataChannel relay, and fallback behavior."
+      ],
+      "verification_commands": [
+        "cd gateway && go test -race ./...",
+        "cd gateway && go build ./cmd/dxx-gateway"
+      ],
+      "model_recommendations": {
+        "implementor": "smart",
+        "reviewer": "smart",
+        "rationale": "WebRTC ICE/UDPMux/DTLS lifecycle, fallback state machine, and DoS bounds require deep networking expertise."
+      },
+      "max_attempts": 3,
+      "status": "pending",
+      "attempts": 0,
+      "blocked_reason": null,
+      "history": []
+    },
+    {
+      "id": "P5-02",
+      "phase": "Phase 5: WebRTC DataChannels, Hardened Linux Docker & Verification",
+      "title": "Hardened Multi-Stage Linux Dockerfiles, docker-compose.yml & TLS Proxy Config",
+      "description": "Package `dxx-dedicated` (D1X & D2X), `dxx-gateway`, and the Emscripten web client for safe production deployment on Linux Docker:\n1. `docker/Dockerfile.dedicated` (multi-stage Linux build):\n   - Builder stage compiles `d1x-dedicated` and `d2x-dedicated` with hardening flags (`-fstack-protector-strong`, `-D_FORTIFY_SOURCE=2`, `-fPIE`, `-Wl,-z,relro,-z,now`).\n   - Minimal runtime stage (`debian:bookworm-slim` or `distroless`) with non-root user `10001:10001` and no build tools.\n2. `docker/Dockerfile.gateway` (multi-stage):\n   - Builds Emscripten WASM assets + static Go `dxx-gateway` binary (`CGO_ENABLED=0`) into a `distroless/static-debian12:nonroot` image.\n3. `docker-compose.yml` & sample `config/server.d1x.json`, `config/server.d2x.json`, `docker/Caddyfile`:\n   - `read_only: true`, `tmpfs: [/tmp:rw,noexec,nosuid,size=64m]`, `cap_drop: [ALL]`, `security_opt: [no-new-privileges:true]`.\n   - `/data` mounted read-only (`:ro`); dedicated writable `/var/lib/dxx` volume for bans/logs.\n   - Explicit `mem_limit`, `cpus`, `pids_limit`, healthchecks, internal Unix-socket volume between `dxx-gateway` and `dxx-dedicated`, and optional isolated admin port + Caddy HTTPS/WSS reverse proxy.\n4. Document deployment, shareware data provisioning, admin setup, and firewall ports in `Documentation/docker-deployment.md`.",
+      "depends_on": [
+        "P5-01"
+      ],
+      "target_files": [
+        "docker/Dockerfile.dedicated",
+        "docker/Dockerfile.gateway",
+        "docker/Caddyfile",
+        "docker-compose.yml",
+        "config/server.d1x.json",
+        "config/server.d2x.json",
+        "Documentation/docker-deployment.md"
+      ],
+      "acceptance_criteria": [
+        "Dockerfiles build cleanly on Linux with hardened compiler/linker flags and non-root minimal runtime images.",
+        "docker-compose.yml enforces read_only rootfs, cap_drop ALL, no-new-privileges, resource limits, and read-only /data mount.",
+        "Healthchecks and clean shutdown signals (SIGTERM) work for both dedicated and gateway containers.",
+        "Documentation clearly explains setup, ports (HTTPS 443 + single WebRTC UDP port), admin password configuration, and adding custom maps."
+      ],
+      "verification_commands": [
+        "docker compose config",
+        "docker compose build"
+      ],
+      "model_recommendations": {
+        "implementor": "competent",
+        "reviewer": "smart",
+        "rationale": "Container definitions are straightforward; smart reviewer audits Linux container isolation, permissions, and secret handling."
+      },
+      "max_attempts": 3,
+      "status": "pending",
+      "attempts": 0,
+      "blocked_reason": null,
+      "history": []
+    },
+    {
+      "id": "P5-03",
+      "phase": "Phase 5: WebRTC DataChannels, Hardened Linux Docker & Verification",
+      "title": "End-to-End Security Fuzzing, Flood Resilience & Smoothing Verification Suite",
+      "description": "Build repeatable automated verification harnesses covering security, stability, and multiplayer smoothness:\n1. Malformed-packet fuzz harness (`common/unittest/net_fuzz.cpp` or libFuzzer target) feeding random/mutated byte sequences into all outer `upid` and inner `multiplayer_command_t` parsers, verifying zero crashes/ASan/UBSan findings.\n2. Automated integration test script (`tests/e2e_server_test.py`) that:\n   - Starts `dxx-dedicated` + `dxx-gateway`, verifies `/api/servers`, `/api/missions`, SHA-256 download verification, and path-traversal rejection.\n   - Exercises Web Admin auth, kick, ban (verifying blocked reconnect), and `switch_map`.\n   - Exercises map voting (`/rtv`, `/vote`, intermission transition) and verifies zero deadlock.\n   - Sends a synthetic UDP/WS packet flood and verifies legitimate queries/clients remain responsive.\n3. Smoothing benchmark test verifying `RemoteShipSmoother` RMS error and jerk reduction under 30–60 ms jitter and 3% packet loss compared to raw snapping.",
+      "depends_on": [
+        "P5-02"
+      ],
+      "target_files": [
+        "common/unittest/net_fuzz.cpp",
+        "tests/e2e_server_test.py",
+        "SConstruct"
+      ],
+      "acceptance_criteria": [
+        "Packet fuzz/corpus test runs >= 10,000 mutated packets through all parsers with zero crashes or out-of-bounds traps.",
+        "E2E integration test passes for server browser, map downloads, admin auth/kick/ban/switch_map, map voting, and flood resilience.",
+        "Smoothing test quantitatively demonstrates reduced position/orientation jerk under simulated jitter and packet loss without wall clipping.",
+        "All C++, Go, and Python tests pass cleanly."
+      ],
+      "verification_commands": [
+        "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0 register_runtime_test_link_targets=1 check",
+        "cd gateway && go test -race ./...",
+        "python tests/e2e_server_test.py"
+      ],
+      "model_recommendations": {
+        "implementor": "smart",
+        "reviewer": "smart",
+        "rationale": "Fuzzing, adversarial security verification, and quantitative smoothing benchmarks are the final quality gate."
+      },
+      "max_attempts": 3,
+      "status": "pending",
+      "attempts": 0,
+      "blocked_reason": null,
+      "history": []
+    }
+  ]
+}

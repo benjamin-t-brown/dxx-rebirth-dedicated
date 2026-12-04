@@ -27,7 +27,7 @@ struct callsign_t
 	[[nodiscard]]
 	static char lower_predicate(char c)
 	{
-		return std::tolower(static_cast<unsigned>(c));
+		return std::tolower(static_cast<unsigned char>(c));
 	}
 	template <std::size_t Extent>
 		requires(Extent == std::dynamic_extent || Extent <= array_length)

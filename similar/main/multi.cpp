@@ -470,19 +470,13 @@ netplayer_info::player_rank GetMyNetRanking()
 
 objnum_t objnum_remote_to_local(const uint16_t remote_objnum, const int8_t owner)
 {
-	if (owner == owner_none)
-		return(remote_objnum);
-	// Map a remote object number from owner to a local object number
-	if (std::cmp_greater_equal(owner, N_players) || owner < -1) {
-		Int3(); // Illegal!
-		return(remote_objnum);
-	}
-
 	if (remote_objnum >= MAX_OBJECTS)
-		return(object_none);
-
-	auto result = remote_to_local[owner][remote_objnum];
-	return(result);
+		return object_none;
+	if (owner == owner_none)
+		return remote_objnum;
+	if (owner < 0 || std::cmp_greater_equal(owner, N_players) || std::cmp_greater_equal(owner, MAX_PLAYERS))
+		return object_none;
+	return remote_to_local[owner][remote_objnum];
 }
 
 owned_remote_objnum objnum_local_to_remote(objnum_t local_objnum)
@@ -509,11 +503,9 @@ owned_remote_objnum objnum_local_to_remote(objnum_t local_objnum)
 void map_objnum_local_to_remote(const objnum_t local_objnum, const int remote_objnum, const int owner)
 {
 	// Add a mapping from a network remote object number to a local one
-	Assert(local_objnum < MAX_OBJECTS);
-	Assert(remote_objnum > -1);
-	Assert(std::cmp_less(remote_objnum, +MAX_OBJECTS));
-	Assert(owner > -1);
-	Assert(!std::cmp_equal(owner, Player_num));
+	if (local_objnum >= MAX_OBJECTS || remote_objnum < 0 || std::cmp_greater_equal(remote_objnum, +MAX_OBJECTS) ||
+		owner < 0 || std::cmp_greater_equal(owner, MAX_PLAYERS) || std::cmp_equal(owner, Player_num))
+		return;
 
 	object_owner[local_objnum] = owner;
 
@@ -830,14 +822,12 @@ static void multi_compute_kill(const d_robot_info_array &Robot_info, const imobj
 
 	const auto killed_type{killed.type};
 	if ((killed_type != object_type::OBJ_PLAYER) && (killed_type != object_type::OBJ_GHOST))
-	{
-		Int3(); // compute_kill passed non-player object!
 		return;
-	}
 
 	killed_pnum = get_player_id(killed);
 
-	Assert (killed_pnum < N_players);
+	if (killed_pnum >= N_players || !vcplayerptr.check_untrusted(killed_pnum))
+		return;
 
 	kill_name_storage killed_buf;
 	const auto killed_name = prepare_kill_name(vcplayerptr, Game_mode, Netgame, killed_pnum, killed_buf);
@@ -902,16 +892,13 @@ static void multi_compute_kill(const d_robot_info_array &Robot_info, const imobj
 	}
 
 	killer_pnum = get_player_id(killer);
+	if (killer_pnum >= N_players || !vcplayerptr.check_untrusted(killer_pnum))
+		return;
 
 	kill_name_storage killer_buf;
 	const auto killer_name = prepare_kill_name(vcplayerptr, Game_mode, Netgame, killer_pnum, killer_buf);
 
 	// Beyond this point, it was definitely a player-player kill situation
-
-	if (killer_pnum >= N_players)
-		Int3(); // See rob, tracking down bug with kill HUD messages
-	if (killed_pnum >= N_players)
-		Int3(); // See rob, tracking down bug with kill HUD messages
 
 	kill_matrix[killer_pnum][killed_pnum] += 1;
 	if (killer_pnum == killed_pnum)
@@ -1650,6 +1637,8 @@ static void multi_do_fire(fvmobjptridx &vmobjptridx, const playernum_t pnum, con
 {
 	// Act out the actual shooting
 	const uint8_t untrusted_raw_weapon = buf[2];
+	if (remote_objnum && *remote_objnum >= MAX_OBJECTS)
+		return;
 
 	const auto flags{buf[4]};
 
@@ -1673,11 +1662,14 @@ static void multi_do_fire(fvmobjptridx &vmobjptridx, const playernum_t pnum, con
 			: base_weapon_gun;
 
 		const auto &&objnum = Laser_player_fire(LevelSharedRobotInfoState.Robot_info, obj, weapon_id, weapon_gun, weapon_sound_flag::audible, shot_orientation, Network_laser_track);
-		if (remote_objnum)
+		if (remote_objnum && objnum != object_none)
 			map_objnum_local_to_remote(objnum, *remote_objnum, pnum);
 	}
 	else if (const uint8_t untrusted_weapon = untrusted_raw_weapon; untrusted_weapon < MAX_PRIMARY_WEAPONS)
 	{
+		const auto level = laser_level{buf[3]};
+		if (level > DXX_MAXIMUM_LASER_LEVEL)
+			return;
 		const auto weapon = primary_weapon_index{untrusted_weapon};
 		if (weapon == primary_weapon_index::fusion) {
 			obj->ctype.player_info.Fusion_charge = flags << 12;
@@ -1691,20 +1683,20 @@ static void multi_do_fire(fvmobjptridx &vmobjptridx, const playernum_t pnum, con
 				powerup_flags &= ~player_flag::quad_lasers;
 		}
 
-		do_laser_firing(obj, weapon, laser_level{buf[3]}, flags, shot_orientation, Network_laser_track);
+		do_laser_firing(obj, weapon, level, flags, shot_orientation, Network_laser_track);
 	}
 }
 
 static void multi_do_message(const playernum_t pnum, const multiplayer_rspan<multiplayer_command_t::MULTI_MESSAGE> cbuf)
 {
-	const auto buf = reinterpret_cast<const char *>(cbuf.data());
+	std::array<char, MAX_MESSAGE_LEN + 1> message;
+	copy_multiplayer_display_text(cbuf.subspan<2>(), message);
+	const auto buf = message.data();
 	const char *colon;
 	const char *msgstart;
-	std::size_t loc{2};
-
-	if (((colon = strstr(buf+loc, ": ")) == NULL) || (colon-(buf+loc) < 1) || (colon-(buf+loc) > CALLSIGN_LEN))
+	if (((colon = strstr(buf, ": ")) == NULL) || (colon - buf < 1) || (colon - buf > CALLSIGN_LEN))
 	{
-		msgstart = buf + 2;
+		msgstart = buf;
 	}
 	else
 	{
@@ -1716,16 +1708,16 @@ static void multi_do_message(const playernum_t pnum, const multiplayer_rspan<mul
 		 *
 		 * then show it.  Otherwise, hide it.
 		 */
-		if ( (!d_strnicmp(static_cast<const char *>(get_local_player().callsign), buf+loc, colon-(buf+loc))) ||
+		if ( (!d_strnicmp(static_cast<const char *>(get_local_player().callsign), buf, colon - buf)) ||
 			(+(Game_mode & GM_TEAM) && ({
 				const auto local_player_team = multi_get_team_from_player(Netgame, Player_num);
-				(buf + loc + 1 == colon && ({
+				(buf + 1 == colon && ({
 					/* The length is correct, so this might or might not be a team number. */
-					const auto o = Netgame.team_name.valid_index(buf[loc] - '1');
+					const auto o = Netgame.team_name.valid_index(buf[0] - '1');
 					o && local_player_team == *o;
 					})
 				) ||
-				!d_strnicmp(Netgame.team_name[local_player_team], buf+loc, colon-(buf+loc));
+				!d_strnicmp(Netgame.team_name[local_player_team], buf, colon - buf);
 			})))
 		{
 			msgstart = colon + 2;
@@ -1753,7 +1745,8 @@ static void multi_do_position(object_array &Objects, const playernum_t pnum, con
 	qpp.orient.z = GET_INTEL_SHORT(&buf[count]);					count += 2;
 	qpp.pos = multi_get_vector(buf.subspan<9, 12>());
 	count += 12;
-	if (const auto s{vmsegidx_t::check_nothrow_index(GET_INTEL_SHORT(&buf[count]))})
+	const auto segment = GET_INTEL_SHORT(&buf[count]);
+	if (const auto s = vmsegidx_t::check_nothrow_index(segment); s && segment < Segments.get_count())
 	{
 		qpp.segment = *s;
 		count += 2;
@@ -1777,7 +1770,7 @@ static void multi_do_reappear(const playernum_t pnum, const multiplayer_rspan<mu
 	const objnum_t objnum{GET_INTEL_SHORT(&buf[2])};
 
 	const auto &&uobj = vcobjptr.check_untrusted(objnum);
-	if (!uobj)
+	if (!uobj || objnum >= Objects.get_count())
 		return;
 	auto &obj = **uobj;
 	if (obj.type != object_type::OBJ_PLAYER && obj.type != object_type::OBJ_GHOST)
@@ -1805,15 +1798,12 @@ static void multi_do_player_deres(const d_robot_info_array &Robot_info, object_a
 	// Only call this for players, not robots.  pnum is player number, not
 	// Object number.
 
-	std::size_t count;
-	char remote_created;
-
-#ifdef NDEBUG
-	if (pnum >= N_players)
+	constexpr std::size_t created_offset = 3 + DXX_BUILD_DESCENT + 2 + MAX_SECONDARY_WEAPONS + 2 + 4;
+	static_assert(created_offset + 1 + 2 * MAX_NET_CREATE_OBJECTS <= command_length<multiplayer_command_t::MULTI_PLAYER_DERES>);
+	const uint8_t remote_created = buf[created_offset];
+	const auto remote_laser_level = laser_level{buf[3 + DXX_BUILD_DESCENT]};
+	if (remote_created > MAX_NET_CREATE_OBJECTS || remote_laser_level > DXX_MAXIMUM_LASER_LEVEL)
 		return;
-#else
-	Assert(pnum < N_players);
-#endif
 
 	// If we are in the process of sending objects to a new player, reset that process
 	if (Network_send_objects)
@@ -1823,7 +1813,7 @@ static void multi_do_player_deres(const d_robot_info_array &Robot_info, object_a
 
 	// Stuff the Players structure to prepare for the explosion
 
-	count = 3;
+	std::size_t count{3};
 #if DXX_BUILD_DESCENT == 1
 #define GET_WEAPON_FLAGS(buf,count)	buf[count++]
 #elif DXX_BUILD_DESCENT == 2
@@ -1832,7 +1822,7 @@ static void multi_do_player_deres(const d_robot_info_array &Robot_info, object_a
 	const auto &&objp = vmobjptridx(vcplayerptr(pnum)->objnum);
 	auto &player_info = objp->ctype.player_info;
 	player_info.primary_weapon_flags = GET_WEAPON_FLAGS(buf, count);
-	player_info.laser_level = laser_level{buf[count]};
+	player_info.laser_level = remote_laser_level;
 	count++;
 	if (game_mode_hoard(Game_mode))
 		player_info.hoard.orbs = buf[count];
@@ -1859,25 +1849,21 @@ static void multi_do_player_deres(const d_robot_info_array &Robot_info, object_a
 	//      objp->phys_info.velocity = *reinterpret_cast<vms_vector *>(buf+16); // 12 bytes
 	//      objp->pos = *reinterpret_cast<vms_vector *>(buf+28);                // 12 bytes
 
-	remote_created = buf[count++]; // How many did the other guy create?
-
 	Net_create_loc = 0;
 	drop_player_eggs(objp);
 
-	// Create mapping from remote to local numbering system
-
-	// We now handle this situation gracefully, Int3 not required
-	//      if (Net_create_loc != remote_created)
-	//              Int3(); // Probably out of object array space, see Rob
-
-	range_for (const auto i, partial_const_range(Net_create_objnums, std::min(Net_create_loc, static_cast<unsigned>(remote_created))))
+	const auto mapped_count = std::min<unsigned>(Net_create_loc, remote_created);
+	count = created_offset + 1;
+	range_for (const auto i, partial_const_range(Net_create_objnums, mapped_count))
 	{
 		const int16_t s{GET_INTEL_SHORT<int16_t>(&buf[count])};
-		if (s > 0)
+		if (s > 0 && std::cmp_less(s, +MAX_OBJECTS))
 			map_objnum_local_to_remote(i, s, pnum);
+		else
+			vmobjptr(i)->flags |= OF_SHOULD_BE_DEAD;
 		count += 2;
 	}
-	range_for (const auto i, partial_const_range(Net_create_objnums, remote_created, Net_create_loc))
+	range_for (const auto i, partial_const_range(Net_create_objnums, mapped_count, Net_create_loc))
 	{
 		vmobjptr(i)->flags |= OF_SHOULD_BE_DEAD;
 	}
@@ -1901,48 +1887,51 @@ static void multi_do_player_deres(const d_robot_info_array &Robot_info, object_a
 	DXX_MAKE_VAR_UNDEFINED(player_info.cloak_time);
 }
 
-/*
- * Process can compute a kill. If I am a Client this might be my own one (see multi_send_kill()) but with more specific data so I can compute my kill correctly.
- */
+static void multi_do_kill(object_array &Objects, const objnum_t victim, const std::span<const uint8_t, 3> killer_field)
+{
+	const auto killed = Objects.vmptridx.check_untrusted(victim);
+	if (!killed || victim >= Objects.get_count())
+		return;
+	objnum_t killer{GET_INTEL_SHORT(killer_field.data())};
+	if (killer > 0)
+		killer = objnum_remote_to_local(killer, killer_field[2]);
+	if (killer >= Objects.get_count())
+		killer = object_none;
+	multi_compute_kill(LevelSharedRobotInfoState.Robot_info, Objects.imptridx(killer), **killed);
+}
+
+// The host broadcasts the victim's slot, which can be any player including this client.
 static void multi_do_kill_host(object_array &Objects, const playernum_t pnum, const multiplayer_rspan<multiplayer_command_t::MULTI_KILL_HOST> buf)
 {
-	std::size_t count{1};
-
-	if (multi_i_am_master())
+	if (multi_i_am_master() || pnum != multi_who_is_master())
 		return;
-	const auto killed = vcplayerptr(pnum)->objnum;
-	count += 1;
-	objnum_t killer{GET_INTEL_SHORT(&buf[count])};
-	if (killer > 0)
-		killer = objnum_remote_to_local(killer, buf[count+2]);
+	const playernum_t victim = buf[1];
+	const auto player = vcplayerptr.check_untrusted(victim);
+	if (!player || victim >= N_players)
+		return;
 	Netgame.team_vector = buf[5];
-	Bounty_target = buf[6];
-
-	multi_compute_kill(LevelSharedRobotInfoState.Robot_info, Objects.imptridx(killer), Objects.vmptridx(killed));
+	const playernum_t bounty_target = buf[6];
+	if (bounty_target < N_players && vcplayerptr.check_untrusted(bounty_target))
+		Bounty_target = bounty_target;
+	multi_do_kill(Objects, (*player)->objnum, buf.subspan<2, 3>());
 }
 
 static void multi_do_kill_client(object_array &Objects, const playernum_t pnum, const multiplayer_rspan<multiplayer_command_t::MULTI_KILL_CLIENT> buf)
 {
 	if (!multi_i_am_master())
 		return;
-	std::size_t count{1};
 	// I am host, I know what's going on so take this packet, add game_mode related info which might be necessary for kill computation and send it to everyone so they can compute their kills correctly
 	{
 		multi_command<multiplayer_command_t::MULTI_KILL_HOST> multibuf;
-		std::memcpy(std::next(multibuf.data()), std::next(buf.data()), 4);
+		multibuf[1] = pnum;
+		std::ranges::copy(buf.subspan<2, 3>(), std::next(multibuf.begin(), 2));
 		multibuf[5] = Netgame.team_vector;
 		multibuf[6] = Bounty_target;
 		
 		multi_send_data(multibuf, multiplayer_data_priority::_2);
 	}
 
-	const auto killed = vcplayerptr(pnum)->objnum;
-	count += 1;
-	objnum_t killer{GET_INTEL_SHORT(&buf[count])};
-	if (killer > 0)
-		killer = objnum_remote_to_local(killer, buf[count+2]);
-
-	multi_compute_kill(LevelSharedRobotInfoState.Robot_info, Objects.imptridx(killer), Objects.vmptridx(killed));
+	multi_do_kill(Objects, vcplayerptr(pnum)->objnum, buf.subspan<2, 3>());
 
 	if (+(Game_mode & GM_BOUNTY)) // update in case if needed... we could attach this to this packet but... meh...
 		multi_send_bounty();
@@ -1954,12 +1943,20 @@ static void multi_do_controlcen_destroy(const d_robot_info_array &Robot_info, fi
 {
 	auto &LevelUniqueControlCenterState = LevelUniqueObjectState.ControlCenterState;
 	const objnum_t objnum{GET_INTEL_SHORT(&buf[1])};
+	if (objnum != object_none)
+	{
+		auto &objects = LevelUniqueObjectState.Objects;
+		const auto obj = objects.vcptr.check_untrusted(objnum);
+		if (!obj || objnum >= objects.get_count() || (*obj)->type != object_type::OBJ_CNTRLCEN ||
+			(*obj)->segnum >= Segments.get_count())
+			return;
+	}
 	const playernum_t who = buf[3];
 
 	if (LevelUniqueControlCenterState.Control_center_destroyed != 1)
 	{
-		if ((who < N_players) && (who != Player_num)) {
-			HUD_init_message(HM_MULTI, "%s %s", static_cast<const char *>(vcplayerptr(who)->callsign), TXT_HAS_DEST_CONTROL);
+		if (const auto player = vcplayerptr.check_untrusted(who); player && who < N_players && who != Player_num) {
+			HUD_init_message(HM_MULTI, "%s %s", static_cast<const char *>((*player)->callsign), TXT_HAS_DEST_CONTROL);
 		}
 		else
 			HUD_init_message_literal(HM_MULTI, who == Player_num ? ( { const auto &&m = TXT_YOU_DEST_CONTROL; std::span<const char>(m, strlen(m)); }) : ( { const auto &&m = TXT_CONTROL_DESTROYED; std::span<const char>(m, strlen(m)); }));
@@ -1968,13 +1965,19 @@ static void multi_do_controlcen_destroy(const d_robot_info_array &Robot_info, fi
 	}
 }
 
-static void multi_do_escape(fvmobjptridx &vmobjptridx, const playernum_t pnum, const multiplayer_rspan<multiplayer_command_t::MULTI_ENDLEVEL_START> buf)
+static void multi_do_escape(fvmobjptridx &vmobjptridx, const playernum_t pnum, [[maybe_unused]] const multiplayer_rspan<multiplayer_command_t::MULTI_ENDLEVEL_START> buf)
 {
-	digi_play_sample(sound_effect::SOUND_HUD_MESSAGE, F1_0);
 	auto &plr = *vmplayerptr(pnum);
-	const auto &&objnum = vmobjptridx(plr.objnum);
+	const auto player_obj = vmobjptridx.check_untrusted(plr.objnum);
+	if (!player_obj || plr.objnum >= vmobjptridx.count())
+		return;
+	const auto &obj = *player_obj;
+	if (obj->type != object_type::OBJ_PLAYER && obj->type != object_type::OBJ_GHOST)
+		return;
+
+	digi_play_sample(sound_effect::SOUND_HUD_MESSAGE, F1_0);
 #if DXX_BUILD_DESCENT == 2
-	digi_kill_sound_linked_to_object (objnum);
+	digi_kill_sound_linked_to_object(obj);
 #endif
 
 	const char *txt;
@@ -1994,8 +1997,8 @@ static void multi_do_escape(fvmobjptridx &vmobjptridx, const playernum_t pnum, c
 	HUD_init_message(HM_MULTI, "%s %s", static_cast<const char *>(plr.callsign), txt);
 	if (+(Game_mode & GM_NETWORK))
 		plr.connected = connected;
-	create_player_appearance_effect(Vclip, objnum);
-	multi_make_player_ghost(buf[1]);
+	create_player_appearance_effect(Vclip, obj);
+	multi_make_player_ghost(pnum);
 }
 
 static void multi_do_remobj(fvmobjptr &vmobjptr, const multiplayer_rspan<multiplayer_command_t::MULTI_REMOVE_OBJECT> buf)
@@ -2174,16 +2177,15 @@ static void multi_do_door_open(fvmwallptr &vmwallptr, const multiplayer_rspan<mu
 #endif
 
 	const auto &&useg = vmsegptridx.check_untrusted(segnum_t{GET_INTEL_SHORT(&buf[1])});
-	if (!useg)
+	if (!useg || (*useg).get_unchecked_index() >= vmsegptridx.count())
 		return;
 	const auto &&seg = *useg;
 	const auto wall_num = seg->shared_segment::sides[side].wall_num;
-	if (wall_num == wall_none) {  //Opening door on illegal wall
-		Int3();
+	const auto uwall = vmwallptr.check_untrusted(wall_num);
+	if (!uwall || underlying_value(wall_num) >= vmwallptr.count())
 		return;
-	}
 
-	auto &w = *vmwallptr(wall_num);
+	auto &w = **uwall;
 
 	if (w.type == WALL_BLASTABLE)
 	{
@@ -2193,7 +2195,9 @@ static void multi_do_door_open(fvmwallptr &vmwallptr, const multiplayer_rspan<mu
 		}
 		return;
 	}
-	else if (w.state != wall_state::opening)
+	if (w.type != WALL_DOOR)
+		return;
+	if (w.state != wall_state::opening)
 	{
 		wall_open_door(seg, side);
 	}
@@ -2212,18 +2216,22 @@ static void multi_do_controlcen_fire(const multiplayer_rspan<multiplayer_command
 {
 	auto &Objects = LevelUniqueObjectState.Objects;
 	auto &vmobjptridx = Objects.vmptridx;
-	int gun_num;
 	std::size_t count{1};
 
 	const auto to_target = multi_get_vector(buf.subspan<1, 12>());
 	count += 12;
-	gun_num = buf[count];                       count += 1;
+	const auto gun_num = buf[count++];
 	const objnum_t objnum{GET_INTEL_SHORT(&buf[count])};      count += 2;
 
 	const auto &&uobj = vmobjptridx.check_untrusted(objnum);
-	if (!uobj)
+	if (!uobj || objnum >= Objects.get_count())
 		return;
 	const auto &&objp = *uobj;
+	if (objp->type != object_type::OBJ_CNTRLCEN || gun_num >= objp->ctype.reactor_info.gun_pos.size())
+		return;
+	const auto reactor = Reactors.size() == 1 || objp->id >= Reactors.size() ? 0 : objp->id;
+	if (gun_num >= Reactors[reactor].n_guns)
+		return;
 	Laser_create_new_easy(LevelSharedRobotInfoState.Robot_info, to_target, objp->ctype.reactor_info.gun_pos[gun_num], objp, weapon_id_type::CONTROLCEN_WEAPON_NUM, weapon_sound_flag::audible);
 }
 
@@ -2236,18 +2244,20 @@ static void multi_do_create_powerup(fvmsegptridx &vmsegptridx, const playernum_t
 
 	count++;
 	const uint8_t powerup_type{buf[count++]};
-	if (powerup_type >= MAX_POWERUP_TYPES)
+	if (powerup_type >= MAX_POWERUP_TYPES || powerup_type >= N_powerup_types)
 		return;
 	/* Casting the untrusted network input to segnum_t is safe here, since it
 	 * is immediately passed to `check_untrusted`, which validates that the
 	 * index is reasonable.
 	 */
 	const auto &&useg = vmsegptridx.check_untrusted(segnum_t{GET_INTEL_SHORT(&buf[count])});
-	if (!useg)
+	if (!useg || (*useg).get_unchecked_index() >= vmsegptridx.count())
 		return;
 	const auto &&segnum = *useg;
 	count += 2;
 	const objnum_t objnum{GET_INTEL_SHORT(&buf[count])}; count += 2;
+	if (objnum >= MAX_OBJECTS)
+		return;
 	const auto new_pos = multi_get_vector(buf.subspan<1 + 1 + 1 + 2 + 2, 12>());
 	count+=sizeof(vms_vector);
 	const auto &&my_objnum{drop_powerup(LevelUniqueObjectState, LevelSharedSegmentState, LevelUniqueSegmentState, Vclip, powerup_type_t{powerup_type}, vmd_zero_vector, new_pos, segnum, true)};
@@ -2271,12 +2281,14 @@ static void multi_do_play_sound(object_array &Objects, const playernum_t pnum, c
 	if (plr.connected == player_connection_status::disconnected)
 		return;
 
-	const uint8_t sound_num{buf[2]};
+	const auto sound = build_sound_effect_from_untrusted(buf[2]);
+	if (sound == sound_effect::None)
+		return;
 	const uint8_t once = buf[3];
 	const fix volume{GET_INTEL_INT<int32_t>(&buf[4])};
 
 	const auto objnum{plr.objnum};
-	digi_link_sound_to_object(static_cast<sound_effect>(sound_num), vcobjptridx(objnum), 0, volume, static_cast<sound_stack>(once));
+	digi_link_sound_to_object(sound, vcobjptridx(objnum), 0, volume, static_cast<sound_stack>(once));
 }
 
 }
@@ -2287,12 +2299,6 @@ namespace {
 
 static void multi_do_score(fvmobjptr &vmobjptr, const playernum_t pnum, const multiplayer_rspan<multiplayer_command_t::MULTI_SCORE> buf)
 {
-	if (pnum >= N_players)
-	{
-		Int3(); // Non-terminal, see rob
-		return;
-	}
-
 	const auto score{GET_INTEL_INT<int32_t>(&buf[2])};
 	if (Newdemo_state == ND_STATE_RECORDING) {
 		newdemo_record_multi_score(pnum, score);
@@ -2307,17 +2313,9 @@ static void multi_do_trigger(const playernum_t pnum, const multiplayer_rspan<mul
 	auto &Objects = LevelUniqueObjectState.Objects;
 	auto &vmobjptr = Objects.vmptr;
 	const std::underlying_type<trgnum_t>::type trigger = buf[2];
-	if (pnum >= N_players || pnum == Player_num)
-	{
-		Int3(); // Got trigger from illegal playernum
-		return;
-	}
 	auto &Triggers = LevelUniqueWallSubsystemState.Triggers;
 	if (trigger >= Triggers.get_count())
-	{
-		Int3(); // Illegal trigger number in multiplayer
 		return;
-	}
 	check_trigger_sub(get_local_plrobj(), static_cast<trgnum_t>(trigger), pnum, 0);
 }
 
@@ -2330,19 +2328,16 @@ namespace {
 
 static void multi_do_effect_blowup(const playernum_t pnum, const multiplayer_rspan<multiplayer_command_t::MULTI_EFFECT_BLOWUP> buf)
 {
-	if (pnum >= N_players || pnum == Player_num)
-		return;
-
-	multi::dispatch->do_protocol_frame(1, 0); // force packets to be sent, ensuring this packet will be attached to following MULTI_TRIGGER
-
 	const auto &&useg = vmsegptridx.check_untrusted(segnum_t{GET_INTEL_SHORT(&buf[2])});
-	if (!useg)
+	if (!useg || (*useg).get_unchecked_index() >= vmsegptridx.count())
 		return;
 	const auto uside = build_sidenum_from_untrusted(buf[4]);
 	if (!uside)
 		return;
 	const auto side = *uside;
 	const auto hitpnt = multi_get_vector(buf.subspan<5, 12>());
+
+	multi::dispatch->do_protocol_frame(1, 0);
 
 	//create a dummy object which will be the weapon that hits
 	//the monitor. the blowup code wants to know who the parent of the
@@ -2371,19 +2366,20 @@ static void multi_do_drop_marker(object_array &Objects, fvmsegptridx &vmsegptrid
 	const auto gmi = convert_player_marker_index_to_game_marker_index(game_mode, max_numplayers, pnum, player_marker_index{mesnum});
 	auto &marker_message = MarkerState.message[gmi];
 	marker_message = {};
-	for (const auto i : xrange(marker_message.size()))
-	{
-		const auto c = marker_message[i] = buf[15 + i];
-		if (!c)
-			break;
-	}
+	copy_multiplayer_display_text(buf.subspan<15>(), marker_message);
 
 	auto &mo = MarkerState.imobjidx[gmi];
 	if (mo != object_none)
 		obj_delete(LevelUniqueObjectState, Segments, Objects.vmptridx(mo));
 
 	const auto &&plr_objp = Objects.vcptr(vcplayerptr(pnum)->objnum);
-	mo = drop_marker_object(position, vmsegptridx(plr_objp->segnum), plr_objp->orient, gmi);
+	const auto segment = vmsegptridx.check_untrusted(plr_objp->segnum);
+	if (!segment || plr_objp->segnum >= vmsegptridx.count())
+	{
+		mo = object_none;
+		return;
+	}
+	mo = drop_marker_object(position, *segment, plr_objp->orient, gmi);
 }
 
 }
@@ -2403,16 +2399,14 @@ static void multi_do_hostage_door_status(fvmsegptridx &vmsegptridx, wall_array &
 	count += 2;
 	const fix hps{GET_INTEL_INT<int32_t>(&buf[count])};           count += 4;
 
-	auto &vmwallptr = Walls.vmptr;
-	auto &w = *vmwallptr(wallnum);
-	if (hps < 0 || w.type != WALL_BLASTABLE)
-	{
-		Int3(); // Non-terminal, see Rob
+	const auto uwall = Walls.vmptr.check_untrusted(wallnum);
+	if (!uwall || underlying_value(wallnum) >= Walls.get_count() || hps < 0)
 		return;
-	}
 
-	if (hps < w.hps)
-		wall_damage(vmsegptridx(w.segnum), w.sidenum, w.hps - hps);
+	auto &w = **uwall;
+	const auto segment = vmsegptridx.check_untrusted(w.segnum);
+	if (segment && w.segnum < vmsegptridx.count() && w.type == WALL_BLASTABLE && hps < w.hps)
+		wall_damage(*segment, w.sidenum, w.hps - hps);
 }
 
 }
@@ -2515,6 +2509,8 @@ static std::optional<multiplayer_command_t> build_multiplayer_command_from_untru
 
 void multi_process_bigdata(const d_level_shared_robot_info_state &LevelSharedRobotInfoState, const playernum_t pnum, const std::span<const uint8_t> buf)
 {
+	if (pnum >= N_players || pnum == Player_num || !vcplayerptr.check_untrusted(pnum))
+		return;
 	// Takes a bunch of messages, check them for validity,
 	// and pass them to multi_process_data.
 
@@ -2539,7 +2535,6 @@ void multi_process_bigdata(const d_level_shared_robot_info_state &LevelSharedRob
 		if (bytes_processed + sub_len > buf.size())
 		{
 			con_printf(CON_DEBUG, "multi_process_bigdata: packet type %" PRIuFAST32 " too short (%" PRIuFAST32 " > %" DXX_PRI_size_type ")!", type, bytes_processed + sub_len, buf.size());
-			Int3();
 			return;
 		}
 
@@ -2770,9 +2765,10 @@ void multi_send_message()
 	if (Network_message_reciever != -1)
 	{
 		multi_command<multiplayer_command_t::MULTI_MESSAGE> multibuf;
-		/* Obsolete - reclaim player number field on next multiplayer protocol version bump */
+		/* The sender is also carried in the transport header. */
 		multibuf[1] = Player_num;
 		std::copy(Network_message.begin(), Network_message.end(), std::next(multibuf.begin(), 2));
+		multibuf.back() = 0;
 		multi_send_data(multibuf, multiplayer_data_priority::_0);
 		Network_message_reciever = -1;
 	}
@@ -2852,7 +2848,7 @@ void multi_send_kill(const vmobjptridx_t objnum)
 	{
 		new(&multibuf.c) multi_command<multiplayer_command_t::MULTI_KILL_CLIENT>();
 	}
-	/* Obsolete - reclaim player number field on next multiplayer protocol version bump */
+	/* The host uses this slot to identify the victim when broadcasting the kill. */
 	multibuf.h[1] = Player_num;
 	multibuf.h[4] = remote_owner;
 	PUT_INTEL_SHORT(&multibuf.h[2], remote_objnum);
@@ -3873,6 +3869,9 @@ static void multi_do_drop_weapon(fvmobjptr &vmobjptr, const playernum_t pnum, co
 {
 	const auto powerup_id = static_cast<powerup_type_t>(buf[1]);
 	const objnum_t remote_objnum{GET_INTEL_SHORT(&buf[2])};
+	if (remote_objnum >= MAX_OBJECTS || underlying_value(powerup_id) >= MAX_POWERUP_TYPES ||
+		underlying_value(powerup_id) >= N_powerup_types)
+		return;
 	const uint16_t ammo{GET_INTEL_SHORT(&buf[4])};
 	const auto seed{GET_INTEL_INT(&buf[6])};
 	const auto &&objnum = spit_powerup(LevelUniqueObjectState, LevelSharedSegmentState, LevelUniqueSegmentState, Vclip, vmobjptr(vcplayerptr(pnum)->objnum), powerup_id, seed);
@@ -3912,8 +3911,6 @@ static void multi_do_vulcan_weapon_ammo_adjust(fvmobjptr &vmobjptr, const multip
 	const objnum_t objnum{GET_INTEL_SHORT(&buf[1])};
 	// which remote list is it entered in
 	auto obj_owner = buf[3];
-
-	assert(objnum != object_none);
 
 	if (objnum < 1)
 		return;
@@ -3999,6 +3996,10 @@ static void multi_do_guided(d_level_unique_object_state &LevelUniqueObjectState,
 		return;
 	}
 
+	const auto segnum = segnum_t{INTEL_SHORT(underlying_value(b.sp.segment))};
+	if (segnum >= Segments.get_count() || !vmsegptridx.check_untrusted(segnum))
+		return;
+
 	const auto &&gimobj = LevelUniqueObjectState.Guided_missile.get_player_active_guided_missile(LevelUniqueObjectState.Objects.vmptridx, pnum);
 	if (gimobj == nullptr)
 		return;
@@ -4060,7 +4061,10 @@ static void multi_do_wall_status(fvmwallptr &vmwallptr, const multiplayer_rspan<
 	flag=buf[4];
 	state=buf[5];
 
-	auto &w = *vmwallptr(wallnum);
+	const auto uwall = vmwallptr.check_untrusted(wallnum);
+	if (!uwall || underlying_value(wallnum) >= vmwallptr.count() || type > WALL_CLOAKED || state > underlying_value(wall_state::decloaking))
+		return;
+	auto &w = **uwall;
 	w.type = type;
 	w.flags = wall_flags{flag};
 	w.state = wall_state{state};
@@ -4219,7 +4223,7 @@ static void multi_do_light(const multiplayer_rspan<multiplayer_command_t::MULTI_
 	const auto sides = buf[3];
 
 	const auto &&usegp = vmsegptridx.check_untrusted(segnum_t{GET_INTEL_SHORT(&buf[1])});
-	if (!usegp)
+	if (!usegp || (*usegp).get_unchecked_index() >= vmsegptridx.count())
 		return;
 	const auto &&segp = *usegp;
 	auto &side_array = segp->unique_segment::sides;
@@ -4305,8 +4309,9 @@ static void multi_do_sound_function(const playernum_t pnum, const multiplayer_rs
 		digi_kill_sound_linked_to_object(plobj);
 	else if (whichfunc==3)
 	{
-		const uint8_t sound{buf[3]};
-		digi_link_sound_to_object3(static_cast<sound_effect>(sound), plobj, 1, F1_0, sound_stack::allow_stacking, vm_distance{i2f(256)}, AFTERBURNER_LOOP_START, AFTERBURNER_LOOP_END);
+		const auto sound = build_sound_effect_from_untrusted(buf[3]);
+		if (sound != sound_effect::None)
+			digi_link_sound_to_object3(sound, plobj, 1, F1_0, sound_stack::allow_stacking, vm_distance{i2f(256)}, AFTERBURNER_LOOP_START, AFTERBURNER_LOOP_END);
 	}
 }
 
@@ -4504,9 +4509,10 @@ static void multi_do_got_flag (const playernum_t pnum)
 
 static void multi_do_got_orb (const playernum_t pnum)
 {
+	if (!game_mode_hoard(Game_mode))
+		return;
 	auto &Objects = LevelUniqueObjectState.Objects;
 	auto &vmobjptr = Objects.vmptr;
-	assert(game_mode_hoard(Game_mode));
 
 	digi_play_sample(+(Game_mode & GM_TEAM) && multi_get_team_from_player(Netgame, pnum) == multi_get_team_from_player(Netgame, Player_num)
 		? sound_effect::SOUND_FRIEND_GOT_ORB
@@ -4620,6 +4626,9 @@ static void multi_do_drop_flag(const playernum_t pnum, const multiplayer_rspan<m
 	auto &vmobjptr = Objects.vmptr;
 	const auto powerup_id = static_cast<powerup_type_t>(buf[1]);
 	const objnum_t remote_objnum{GET_INTEL_SHORT(&buf[2])};
+	if (remote_objnum >= MAX_OBJECTS || underlying_value(powerup_id) >= MAX_POWERUP_TYPES ||
+		underlying_value(powerup_id) >= N_powerup_types)
+		return;
 	const auto seed{GET_INTEL_INT<int32_t>(&buf[6])};
 
 	auto &plrobj{*vmobjptr(vcplayerptr(pnum)->objnum)};
@@ -4771,7 +4780,7 @@ static void multi_do_start_trigger(const multiplayer_rspan<multiplayer_command_t
 	auto &Triggers = LevelUniqueWallSubsystemState.Triggers;
 	auto &vmtrgptr = Triggers.vmptr;
 	const auto &&utrg = vmtrgptr.check_untrusted(static_cast<trgnum_t>(buf[1]));
-	if (!utrg)
+	if (!utrg || buf[1] >= Triggers.get_count())
 		return;
 	auto &trg = **utrg;
 	trg.flags |= trigger_behavior_flags::disabled;
@@ -4933,8 +4942,10 @@ static void multi_do_bounty(const multiplayer_rspan<multiplayer_command_t::MULTI
 {
 	if ( multi_i_am_master() )
 		return;
-	const unsigned pnum = buf[1];
-	multi_new_bounty_target_with_sound(pnum, vcplayerptr(pnum)->callsign);
+	const playernum_t pnum = buf[1];
+	const auto player = vcplayerptr.check_untrusted(pnum);
+	if (player && pnum < N_players)
+		multi_new_bounty_target_with_sound(pnum, (*player)->callsign);
 }
 
 void multi_new_bounty_target_with_sound(const playernum_t pnum, const char *const callsign)
@@ -5206,10 +5217,9 @@ static void multi_do_gmode_update(const multiplayer_rspan<multiplayer_command_t:
 			reset_cockpit();
 		}
 	}
-	if (+(Game_mode & GM_BOUNTY))
-	{
-		Bounty_target = buf[2]; // accept silently - message about change we SHOULD have gotten due to kill computation
-	}
+	const playernum_t bounty_target = buf[2];
+	if (+(Game_mode & GM_BOUNTY) && bounty_target < N_players && vcplayerptr.check_untrusted(bounty_target))
+		Bounty_target = bounty_target;
 }
 
 }
@@ -5262,27 +5272,22 @@ static void multi_do_player_inventory(const playernum_t pnum, const multiplayer_
 {
 	auto &Objects = LevelUniqueObjectState.Objects;
 	auto &vmobjptridx = Objects.vmptridx;
-	std::size_t count;
 
-#ifdef NDEBUG
-	if (pnum >= N_players || pnum == Player_num)
-		return;
-#else
-	Assert(pnum < N_players);
-        Assert(pnum != Player_num);
-#endif
-
-	count = 2;
+	std::size_t count{2};
 #if DXX_BUILD_DESCENT == 1
 #define GET_WEAPON_FLAGS(buf,count)	buf[count++]
 #elif DXX_BUILD_DESCENT == 2
 #define GET_WEAPON_FLAGS(buf,count)	(count += sizeof(uint16_t), GET_INTEL_SHORT(&buf[(count - sizeof(uint16_t))]))
 #endif
+	const auto primary_weapon_flags = GET_WEAPON_FLAGS(buf, count);
+	const auto level = laser_level{buf[count++]};
+	if (level > DXX_MAXIMUM_LASER_LEVEL)
+		return;
+
 	const auto &&objp = vmobjptridx(vcplayerptr(pnum)->objnum);
 	auto &player_info = objp->ctype.player_info;
-	player_info.primary_weapon_flags = GET_WEAPON_FLAGS(buf, count);
-	player_info.laser_level = laser_level{buf[count]};
-	count++;
+	player_info.primary_weapon_flags = primary_weapon_flags;
+	player_info.laser_level = level;
 
 	auto &secondary_ammo = player_info.secondary_ammo;
 	secondary_ammo[secondary_weapon_index::homing] = buf[count];                count++;
@@ -6189,7 +6194,7 @@ void multi_object_to_object_rw(const object &obj, object_rw *obj_rw)
 	switch (rtype)
 	{
 		case render_type::RT_NONE:
-			if (obj.type != object_type::OBJ_GHOST) // HACK: when a player is dead or not connected yet, clients still expect to get polyobj data - even if render_type == RT_NONE at this time.
+			if (obj.type != object_type::OBJ_GHOST && obj.type != object_type::OBJ_PLAYER)
 				break;
 			[[fallthrough]];
 		case render_type::RT_MORPH:
@@ -6249,6 +6254,8 @@ void multi_object_rw_to_object(const object_rw *const obj_rw, object &obj)
 	obj.contains = build_contained_object_parameters_from_untrusted(obj_rw->contains_type, obj_rw->contains_id, obj_rw->contains_count);
 	obj.matcen_creator= obj_rw->matcen_creator;
 	obj.lifeleft      = INTEL_INT(obj_rw->lifeleft);
+	if (obj.type == object_type::OBJ_PLAYER || obj.type == object_type::OBJ_GHOST)
+		obj.ctype.player_info = {};
 	
 	switch (obj.movement_source)
 	{
@@ -6300,14 +6307,16 @@ void multi_object_rw_to_object(const object_rw *const obj_rw, object &obj)
 			
 		case object::control_type::ai:
 		{
-			obj.ctype.ai_info.behavior               = static_cast<ai_behavior>(obj_rw->ctype.ai_info.behavior);
+			obj.ctype.ai_info = {};
+			const auto behavior = obj_rw->ctype.ai_info.behavior;
+			obj.ctype.ai_info.behavior = behavior >= MIN_BEHAVIOR && behavior <= MAX_BEHAVIOR ? ai_behavior{behavior} : ai_behavior::AIB_NORMAL;
 			{
 				const uint8_t gun_num = obj_rw->ctype.ai_info.flags[0];
 				obj.ctype.ai_info.CURRENT_GUN = (gun_num < MAX_GUNS) ? robot_gun_number{gun_num} : robot_gun_number{};
 			}
 			obj.ctype.ai_info.CURRENT_STATE = build_ai_state_from_untrusted(obj_rw->ctype.ai_info.flags[1]).value_or(ai_static_state::AIS_NONE);
 			obj.ctype.ai_info.GOAL_STATE = build_ai_state_from_untrusted(obj_rw->ctype.ai_info.flags[2]).value_or(ai_static_state::AIS_NONE);
-			obj.ctype.ai_info.PATH_DIR = obj_rw->ctype.ai_info.flags[3];
+			obj.ctype.ai_info.PATH_DIR = obj_rw->ctype.ai_info.flags[3] == -1 ? -1 : 1;
 #if DXX_BUILD_DESCENT == 1
 			obj.ctype.ai_info.SUBMODE = obj_rw->ctype.ai_info.flags[4];
 #elif DXX_BUILD_DESCENT == 2
@@ -6318,18 +6327,13 @@ void multi_object_rw_to_object(const object_rw *const obj_rw, object &obj)
 			obj.ctype.ai_info.SKIP_AI_COUNT = obj_rw->ctype.ai_info.flags[7];
 			obj.ctype.ai_info.REMOTE_OWNER = obj_rw->ctype.ai_info.flags[8];
 			obj.ctype.ai_info.REMOTE_SLOT_NUM = obj_rw->ctype.ai_info.flags[9];
-			obj.ctype.ai_info.hide_segment = vmsegidx_t::check_nothrow_index(INTEL_SHORT(obj_rw->ctype.ai_info.hide_segment)).value_or(segment_none);
-			obj.ctype.ai_info.hide_index             = INTEL_SHORT(obj_rw->ctype.ai_info.hide_index);
-			obj.ctype.ai_info.path_length            = INTEL_SHORT(obj_rw->ctype.ai_info.path_length);
-			obj.ctype.ai_info.cur_path_index         =
-#if DXX_BUILD_DESCENT == 1
-				INTEL_SHORT(obj_rw->ctype.ai_info.cur_path_index);
-#elif DXX_BUILD_DESCENT == 2
-				obj_rw->ctype.ai_info.cur_path_index;
-#endif
-			obj.ctype.ai_info.danger_laser_num       = INTEL_SHORT(obj_rw->ctype.ai_info.danger_laser_num);
-			if (obj.ctype.ai_info.danger_laser_num != object_none)
-				obj.ctype.ai_info.danger_laser_signature = object_signature_t{static_cast<uint16_t>(INTEL_INT(obj_rw->ctype.ai_info.danger_laser_signature))};
+			const auto hide_segment = INTEL_SHORT(obj_rw->ctype.ai_info.hide_segment);
+			obj.ctype.ai_info.hide_segment = hide_segment < Segments.get_count() ? vmsegidx_t::check_nothrow_index(hide_segment).value_or(segment_none) : segment_none;
+			// The host's AI path storage and danger laser are local to its game.
+			obj.ctype.ai_info.hide_index = -1;
+			obj.ctype.ai_info.path_length = 0;
+			obj.ctype.ai_info.cur_path_index = 0;
+			obj.ctype.ai_info.danger_laser_num = object_none;
 #if DXX_BUILD_DESCENT == 1
 #elif DXX_BUILD_DESCENT == 2
 			obj.ctype.ai_info.dying_sound_playing    = obj_rw->ctype.ai_info.dying_sound_playing;
@@ -6373,7 +6377,7 @@ void multi_object_rw_to_object(const object_rw *const obj_rw, object &obj)
 	switch (obj.render_type)
 	{
 		case render_type::RT_NONE:
-			if (obj.type != object_type::OBJ_GHOST) // HACK: when a player is dead or not connected yet, clients still expect to get polyobj data - even if render_type == RT_NONE at this time.
+			if (obj.type != object_type::OBJ_GHOST && obj.type != object_type::OBJ_PLAYER)
 				break;
 			[[fallthrough]];
 		case render_type::RT_MORPH:

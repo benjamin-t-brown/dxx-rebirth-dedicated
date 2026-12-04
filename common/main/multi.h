@@ -47,12 +47,14 @@ enum class multi_macro_message_index : uint8_t
 
 #if DXX_USE_MULTIPLAYER
 
+#include <algorithm>
 #include <array>
 #include <optional>
 #include <ranges>
 #include <span>
 #include "fwd-event.h"
 #include "fwd-game.h"
+#include "fwd-gr.h"
 #include "fwd-piggy.h"
 #include "fwd-vecmat.h"
 #include "objnum.h"
@@ -83,6 +85,29 @@ namespace dcx {
 enum class wall_flags : uint8_t;
 enum class sound_stack : bool;
 
+inline void copy_multiplayer_display_text(const std::span<const uint8_t> source, const std::span<char> destination)
+{
+	if (destination.empty())
+		return;
+	auto out = destination.begin();
+	auto in = source.begin();
+	while (in != source.end() && out != destination.end() - 1)
+	{
+		const auto c = *in++;
+		if (!c)
+			break;
+		if (c == CC_COLOR || c == CC_LSPACING)
+		{
+			if (in != source.end() && *in)
+				++in;
+			continue;
+		}
+		if (c >= ' ' && c != 0x7f)
+			*out++ = static_cast<char>(c);
+	}
+	std::fill(out, destination.end(), '\0');
+}
+
 struct _sockaddr
 {
 	union {
@@ -98,6 +123,24 @@ struct _sockaddr
 	using presentation_buffer = std::array<char, DXX_IPv6(INET_ADDRSTRLEN, INET6_ADDRSTRLEN)>;
 	static constexpr auto address_family{DXX_IPv6(AF_INET, AF_INET6)};
 #undef DXX_IPv6
+
+	[[nodiscard]] bool operator==(const _sockaddr &other) const
+	{
+		if (sa.sa_family != other.sa.sa_family)
+			return false;
+		switch (sa.sa_family)
+		{
+			case AF_INET:
+				return sin.sin_port == other.sin.sin_port && sin.sin_addr.s_addr == other.sin.sin_addr.s_addr;
+#if DXX_USE_IPv6
+			case AF_INET6:
+				return sin6.sin6_port == other.sin6.sin6_port &&
+					std::ranges::equal(sin6.sin6_addr.s6_addr, other.sin6.sin6_addr.s6_addr);
+#endif
+			default:
+				return false;
+		}
+	}
 };
 
 // PROTOCOL VARIABLES AND DEFINES
@@ -148,7 +191,7 @@ static inline player_ship_color get_team_color(const team_number tnum)
 }
 
 // What version of the multiplayer protocol is this? Increment each time something drastic changes in Multiplayer without the version number changes. Reset to 0 each time the version of the game changes
-constexpr std::uint16_t MULTI_PROTO_VERSION{16};
+constexpr std::uint16_t MULTI_PROTO_VERSION{17};
 // PROTOCOL VARIABLES AND DEFINES - END
 
 // limits for Packets (i.e. positional updates) per sec

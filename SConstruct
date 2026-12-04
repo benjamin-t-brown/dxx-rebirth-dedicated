@@ -2907,7 +2907,9 @@ constexpr std::bitset<4> f()
 
 	@_implicit_test
 	def check_boost_test(self,context):
-		self._check_system_library(context, header=('boost/test/unit_test.hpp',), pretext='''
+		last_err = None
+		for libname in ('boost_unit_test_framework', 'boost_unit_test_framework-mt'):
+			last_err = self._soft_check_system_library(context, header=('boost/test/unit_test.hpp',), pretext='''
 #define BOOST_TEST_DYN_LINK
 #define BOOST_TEST_MODULE Rebirth
 ''', main=None, lib='Boost.Test', text='''
@@ -2915,7 +2917,11 @@ BOOST_AUTO_TEST_CASE(f)
 {
 	BOOST_TEST(true);
 }
-''', testflags={'LIBS' : ['boost_unit_test_framework']})
+''', testflags={'LIBS' : [libname]})
+			if not last_err:
+				self.user_settings._boost_unit_test_lib = libname
+				return
+		raise SCons.Errors.StopError(last_err[1])
 
 	@_custom_test
 	def _check_boost_test_required(self,context):
@@ -3622,9 +3628,19 @@ class DXXCommon(LazyObjectConstructor):
 		target: str
 		source: tuple['SCons.Environment.StaticObject']
 		use_default_libs: bool
-		def __init__(self, target: str, source: collections.abc.Sequence[str], use_default_libs: bool = False):
+		def __init__(self, target: str, source: collections.abc.Sequence[str], use_default_libs: bool = False, descent: int | None = None):
 			self.target = target
-			self.source = LazyObjectConstructor.create_lazy_object_getter(source)
+			if descent is None:
+				self.source = LazyObjectConstructor.create_lazy_object_getter(source)
+			else:
+				self.source = LazyObjectConstructor.create_lazy_object_states_getter((LazyObjectConstructor.LazyObjectState(
+					sources=source,
+					transform_env=lambda _, env: {
+						'CPPDEFINES': [*env['CPPDEFINES'], ('DXX_BUILD_DESCENT', descent)],
+						'CPPPATH': [*env['CPPPATH'], f'd{descent}x-rebirth/main'],
+					},
+					transform_target=lambda _, name: f'{os.path.splitext(name)[0]}.d{descent}x',
+				),))
 			self.use_default_libs = use_default_libs
 
 	@cached_property
@@ -4922,11 +4938,19 @@ class DXXCommon(LazyObjectConstructor):
 		# In all of these cases, the caller can still run the runtime test
 		# manually from a shell.  The only capability lost for non-native tests
 		# is that the `check` target will not attempt to run them.
-		runnable_runtime_tests = [] if user_settings._enumerated_build_platform == user_settings._enumerated_host_platform else None
+		boost_test_lib = getattr(user_settings, '_boost_unit_test_lib', 'boost_unit_test_framework')
+		can_run_tests = (
+			user_settings._enumerated_build_platform == user_settings._enumerated_host_platform
+			or (
+				user_settings._enumerated_build_platform == host_platform.win32
+				and user_settings._enumerated_host_platform == host_platform.win64
+			)
+		)
+		runnable_runtime_tests = [] if can_run_tests else None
 		for test in runtime_test_boost_tests:
 			LIBS = [] if (env_LIBS is None or not test.use_default_libs) else env_LIBS.copy()
 			LIBS.extend((
-				'boost_unit_test_framework',
+				boost_test_lib,
 				library,
 				))
 			program = env.Program(target=builddir.File(test.target), source=test.source(self), LIBS=LIBS)
@@ -4981,6 +5005,8 @@ class DXXArchive(DXXCommon):
 		RuntimeTest('test-mouse-delta', (
 			'common/unittest/mouse_delta.cpp',
 			)),
+		RuntimeTest('test-net-udp-packet-d1x', ('common/unittest/net_udp_packet.cpp',), descent=1),
+		RuntimeTest('test-net-udp-packet-d2x', ('common/unittest/net_udp_packet.cpp',), descent=2),
 		RuntimeTest('test-ntstring', (
 			'common/unittest/ntstring.cpp',
 			)),

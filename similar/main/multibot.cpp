@@ -519,6 +519,8 @@ void multi_send_robot_position(object &obj, const multi_send_robot_position_prio
 //	Objects[objnum].phys_info.drag = Robot_info[Objects[objnum].id].drag; // Set drag to normal
 
 	const auto slot = obj.ctype.ai_info.REMOTE_SLOT_NUM;
+	if (slot < 0 || std::cmp_greater_equal(slot, +MAX_ROBOTS_CONTROLLED))
+		return;
 	robot_last_send_time[slot] = {GameTime64};
 	robot_send_pending[slot] = force;
 	return;
@@ -860,7 +862,8 @@ void multi_do_robot_position(const playernum_t pnum, const multiplayer_rspan<mul
 	qpp.orient.z = GET_INTEL_SHORT(&buf[loc]);					loc += 2;
 	qpp.pos = multi_get_vector(buf.subspan<5 + 8, 12>());
 	loc += 12;
-	if (const auto s{vmsegidx_t::check_nothrow_index(GET_INTEL_SHORT(&buf[loc]))})
+	const auto segment = GET_INTEL_SHORT(&buf[loc]);
+	if (const auto s = vmsegidx_t::check_nothrow_index(segment); s && segment < Segments.get_count())
 	{
 		qpp.segment = *s;
 		loc += 2;
@@ -903,7 +906,7 @@ void multi_do_robot_fire(const multiplayer_rspan<multiplayer_command_t::MULTI_RO
 #endif
 			break;
 		default:
-			if (gun_num >= robptr.n_guns)
+			if (gun_num >= robptr.n_guns || gun_num >= MAX_GUNS)
 				return;
 			break;
 	}
@@ -1025,25 +1028,25 @@ void multi_do_create_robot(const d_robot_info_array &Robot_info, const d_vclip_a
 	const auto untrusted_robot_type = buf[5];
 
 	const objnum_t objnum{GET_INTEL_SHORT(&buf[3])};
+	if (objnum >= MAX_OBJECTS || untrusted_fuelcen_num >= LevelUniqueFuelcenterState.Num_fuelcenters)
+		return;
 
 	const auto trusted_fuelcen_num = ({
 		const auto o = LevelUniqueFuelcenterState.Station.valid_index(untrusted_fuelcen_num);
 		if (!o)
 			return;
-		if (untrusted_fuelcen_num >= LevelUniqueFuelcenterState.Num_fuelcenters || pnum >= N_players)
-		{
-			Int3(); // Bogus data
-			return;
-		}
 		*o;
 	});
 	const auto trusted_robot_type = ({
-		const auto o = LevelSharedRobotInfoState.Robot_info.valid_index(untrusted_robot_type);
-		if (!o)
+		const auto o = Robot_info.valid_index(untrusted_robot_type);
+		if (!o || untrusted_robot_type >= LevelSharedRobotInfoState.N_robot_types)
 			return;
 		*o;
 	});
 	auto &robotcen = Station[trusted_fuelcen_num];
+	const auto segment = vmsegptridx.check_untrusted(robotcen.segnum);
+	if (!segment || robotcen.segnum >= vmsegptridx.count())
+		return;
 
 	// Play effect and sound
 
@@ -1053,7 +1056,7 @@ void multi_do_create_robot(const d_robot_info_array &Robot_info, const d_vclip_a
 	robotcen.Capacity -= EnergyToCreateOneRobot;
 	robotcen.Timer = 0;
 
-	const auto &&robotcen_segp = vmsegptridx(robotcen.segnum);
+	const auto &&robotcen_segp = *segment;
 	auto &vcvertptr = Vertices.vcptr;
 	const auto cur_object_loc{compute_segment_center(vcvertptr, robotcen_segp)};
 	if (const auto &&obj = object_create_explosion_without_damage(Vclip, robotcen_segp, cur_object_loc, i2f(10), vclip_index::morphing_robot))
@@ -1118,17 +1121,20 @@ void multi_do_boss_teleport(const d_robot_info_array &Robot_info, const d_vclip_
 	auto &vmobjptr = Objects.vmptr;
 	boss_teleport b;
 	multi_serialize_read(buf, b);
+	const auto player = vcplayerptr.check_untrusted(pnum);
+	if (!player || pnum >= N_players)
+		return;
+	const auto player_obj = vcobjptr.check_untrusted((*player)->objnum);
+	if (!player_obj)
+		return;
 	const auto &&guarded_boss_obj = Objects.vmptridx.check_untrusted(b.objnum);
 	if (!guarded_boss_obj)
 		return;
 	const auto &&boss_obj = *guarded_boss_obj;
 	if (boss_obj->type != object_type::OBJ_ROBOT || Robot_info[get_robot_id(boss_obj)].boss_flag == boss_robot_id::None)
-	{
-		Int3(); // Got boss actions for a robot who's not a boss?
 		return;
-	}
 	const auto &&guarded_teleport_segnum = vmsegptridx.check_untrusted(b.where);
-	if (!guarded_teleport_segnum)
+	if (!guarded_teleport_segnum || b.where >= vmsegptridx.count())
 		return;
 	const auto &&teleport_segnum = *guarded_teleport_segnum;
 	auto &vcvertptr = Vertices.vcptr;
@@ -1136,7 +1142,7 @@ void multi_do_boss_teleport(const d_robot_info_array &Robot_info, const d_vclip_
 	obj_relink(vmobjptr, vmsegptr, boss_obj, teleport_segnum);
 	BossUniqueState.Last_teleport_time = {GameTime64};
 
-	const auto boss_dir{vm_vec_build_sub(vcobjptr(vcplayerptr(pnum)->objnum)->pos, boss_obj->pos)};
+	const auto boss_dir{vm_vec_build_sub((*player_obj)->pos, boss_obj->pos)};
 	reconstruct_at(boss_obj->orient, vm_vector_to_matrix, boss_dir);
 
 	digi_link_sound_to_pos(Vclip[vclip_index::morphing_robot].sound_num, teleport_segnum, sidenum_t::WLEFT, boss_obj->pos, 0, F1_0);
@@ -1167,10 +1173,7 @@ void multi_do_boss_cloak(const multiplayer_rspan<multiplayer_command_t::MULTI_BO
 		return;
 	const auto &&boss_obj = *guarded_boss_obj;
 	if (boss_obj->type != object_type::OBJ_ROBOT || Robot_info[get_robot_id(boss_obj)].boss_flag == boss_robot_id::None)
-	{
-		Int3(); // Got boss actions for a robot who's not a boss?
 		return;
-	}
 	BossUniqueState.Boss_hit_this_frame = 0;
 #if DXX_BUILD_DESCENT == 2
 	BossUniqueState.Boss_hit_time = -F1_0*10;
@@ -1191,10 +1194,7 @@ void multi_do_boss_start_gate(const multiplayer_rspan<multiplayer_command_t::MUL
 		return;
 	const object_base &boss_obj = *guarded_boss_obj;
 	if (boss_obj.type != object_type::OBJ_ROBOT || Robot_info[get_robot_id(boss_obj)].boss_flag == boss_robot_id::None)
-	{
-		Int3(); // Got boss actions for a robot who's not a boss?
 		return;
-	}
 	restart_boss_effect(LevelUniqueEffectsClipState.Effects);
 }
 
@@ -1210,10 +1210,7 @@ void multi_do_boss_stop_gate(const multiplayer_rspan<multiplayer_command_t::MULT
 		return;
 	const object_base &boss_obj = *guarded_boss_obj;
 	if (boss_obj.type != object_type::OBJ_ROBOT || Robot_info[get_robot_id(boss_obj)].boss_flag == boss_robot_id::None)
-	{
-		Int3(); // Got boss actions for a robot who's not a boss?
 		return;
-	}
 	stop_boss_effect(LevelUniqueEffectsClipState.Effects, ObjBitmaps, Textures);
 }
 
@@ -1229,20 +1226,14 @@ void multi_do_boss_create_robot(const playernum_t pnum, const multiplayer_rspan<
 		return;
 	const object_base &boss_obj = *guarded_boss_obj;
 	if (boss_obj.type != object_type::OBJ_ROBOT || Robot_info[get_robot_id(boss_obj)].boss_flag == boss_robot_id::None)
-	{
-		Int3(); // Got boss actions for a robot who's not a boss?
 		return;
-	}
-	// Do some validity checking
-	if (b.objrobot >= MAX_OBJECTS)
-	{
-		Int3(); // See Rob, bad data in boss gate action message
+	const auto segment = vmsegptridx.check_untrusted(b.where);
+	if (!segment || b.where >= vmsegptridx.count() || b.objrobot >= MAX_OBJECTS)
 		return;
-	}
-	if (const auto trusted_robot_type = LevelSharedRobotInfoState.Robot_info.valid_index(b.robot_type); !trusted_robot_type)
+	const auto robot_type = Robot_info.valid_index(b.robot_type);
+	if (!robot_type || b.robot_type >= LevelSharedRobotInfoState.N_robot_types)
 		return;
-	// Gate one in!
-	else if (const auto &&robot = gate_in_robot(Robot_info, *trusted_robot_type, vmsegptridx(b.where)); robot != object_none)
+	if (const auto &&robot = gate_in_robot(Robot_info, *robot_type, *segment); robot != object_none)
 		map_objnum_local_to_remote(robot, b.objrobot, pnum);
 }
 
@@ -1255,37 +1246,36 @@ void multi_do_create_robot_powerups(const playernum_t pnum, const multiplayer_rs
 	std::size_t loc{1};
 	;					loc += 1;
 	const uint8_t untrusted_contains_count{buf[loc]};			loc += 1;
-	if (untrusted_contains_count == 0)
+	if (untrusted_contains_count == 0 || untrusted_contains_count > MAX_ROBOT_POWERUPS)
 		return;
 	const uint8_t untrusted_contains_type = buf[loc];			loc += 1;
 	const uint8_t untrusted_contains_id = buf[loc];				loc += 1;
-	const auto segnum{vmsegidx_t::check_nothrow_index(GET_INTEL_SHORT(&buf[loc]))};	loc += 2;
-	if (!segnum)
+	const segnum_t segnum{GET_INTEL_SHORT(&buf[loc])};	loc += 2;
+	const auto segment = vmsegptridx.check_untrusted(segnum);
+	if (!segment || segnum >= vmsegptridx.count())
 		return;
 	const auto pos = multi_get_vector(buf.subspan<7, 12>());
 	loc += 12;
 	vms_vector velocity{};
 
-	Assert(pnum < N_players);
-	Assert (pnum!=Player_num); // What? How'd we send ourselves this?
-
 	Net_create_loc = 0;
 	d_srand(1245L);
 
-	if (const auto contains_parameters{build_contained_object_parameters_from_untrusted(untrusted_contains_type, untrusted_contains_id, untrusted_contains_count)}; !object_create_robot_egg(LevelSharedRobotInfoState.Robot_info, contains_parameters.type, contains_parameters.id, contains_parameters.count, velocity, pos, vmsegptridx(*segnum)))
+	if (const auto contains_parameters{build_contained_object_parameters_from_untrusted(untrusted_contains_type, untrusted_contains_id, untrusted_contains_count)}; !contains_parameters.count || !object_create_robot_egg(LevelSharedRobotInfoState.Robot_info, contains_parameters.type, contains_parameters.id, contains_parameters.count, velocity, pos, *segment))
 		return; // Object buffer full
 
-	Assert((Net_create_loc > 0) && (Net_create_loc <= MAX_ROBOT_POWERUPS));
-
-	range_for (const auto i, partial_const_range(Net_create_objnums, Net_create_loc))
+	const auto remote_count = std::min<unsigned>(Net_create_loc, MAX_ROBOT_POWERUPS);
+	range_for (const auto i, partial_const_range(Net_create_objnums, remote_count))
 	{
 		const auto s{GET_INTEL_SHORT<int16_t>(&buf[loc])};
-		if ( s != -1)
+		if (s >= 0 && std::cmp_less(s, +MAX_OBJECTS))
 			map_objnum_local_to_remote(i, s, pnum);
 		else
 			vmobjptr(i)->flags |= OF_SHOULD_BE_DEAD; // Delete objects other guy didn't create one of
 		loc += 2;
 	}
+	for (const auto i : partial_const_range(Net_create_objnums, remote_count, Net_create_loc))
+		vmobjptr(i)->flags |= OF_SHOULD_BE_DEAD;
 }
 
 namespace {
@@ -1373,10 +1363,8 @@ void multi_robot_request_change(const vmobjptridx_t robot, int player_num)
 		con_printf(CON_DEBUG, "Suppressing debugger trap for hands off robot %hu with player %i", robot.get_unchecked_index(), player_num);
 		return;
 	}
-	if ((slot < 0) || std::cmp_greater_equal(slot, +MAX_ROBOTS_CONTROLLED)) {
-		Int3();
+	if (slot < 0 || std::cmp_greater_equal(slot, +MAX_ROBOTS_CONTROLLED))
 		return;
-	}
 	if (robot_controlled[slot] == object_none)
 		return;
 	const auto &&rcrobot = robot.absolute_sibling(robot_controlled[slot]);

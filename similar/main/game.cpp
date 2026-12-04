@@ -90,6 +90,9 @@ COPYRIGHT 1993-1999 PARALLAX SOFTWARE CORPORATION.  ALL RIGHTS RESERVED.
 #include "songs.h"
 
 #include "multi.h"
+#if DXX_USE_MULTIPLAYER
+#include "net_udp.h"
+#endif
 #include "cntrlcen.h"
 #include "pcx.h"
 #include "state.h"
@@ -2067,6 +2070,10 @@ window_event_result GameProcessFrame(const d_level_shared_robot_info_state &Leve
 	if (Endlevel_sequence != endlevel_sequence::off)
 	{
 		result = std::max(do_endlevel_frame(LevelSharedRobotInfoState), result);
+#if DXX_USE_MULTIPLAYER
+		if (result != window_event_result::close && +(Game_mode & GM_NETWORK))
+			multi::dispatch->send_position_update();
+#endif
 		powerup_grab_cheat_all();
 		do_special_effects();
 		return result;					//skip everything else
@@ -2100,6 +2107,10 @@ window_event_result GameProcessFrame(const d_level_shared_robot_info_state &Leve
 		player_info.homing_object_dist = -1; // Assume not being tracked.  Laser_do_weapon_sequence modifies this.
 #endif
 		result = std::max(game_move_all_objects(LevelSharedRobotInfoState), result);
+#if DXX_USE_MULTIPLAYER
+		if (result != window_event_result::close && +(Game_mode & GM_NETWORK))
+			multi::dispatch->send_position_update();
+#endif
 		powerup_grab_cheat_all();
 
 		if (Endlevel_sequence != endlevel_sequence::off)	//might have been started during move

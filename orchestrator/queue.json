@@ -646,10 +646,101 @@
         "rationale": "Surgical, well-specified fixes with exact file locations and clear unit test verification."
       },
       "max_attempts": 3,
-      "status": "pending",
-      "attempts": 0,
+      "status": "done",
+      "attempts": 1,
       "blocked_reason": null,
-      "history": []
+      "history": [
+        {
+          "attempt": 1,
+          "started_at": "2026-12-04T22:48:41Z",
+          "finished_at": "2026-12-04T22:54:33Z",
+          "log_dir": "C:\\progs\\dxx-rebirth-dedicated\\orchestrator\\runs\\P1-03\\attempt_1",
+          "implementor": {
+            "runner": "codex",
+            "model": "gpt-6.2-sol",
+            "tier": "competent",
+            "exit_code": 0,
+            "duration_sec": 280.81,
+            "status": "DONE",
+            "summary": "Fixed remote ship jitter in D1X and D2X by disabling duplicate turnroll and rotational drag, clamping packed quaternion components, and pacing position updates after physics with a monotonic clock. Shared sequence numbers reject stale position packets, with an explicit reappear exception. Both games built and all Boost.Test suites passed. Live multiplayer was not exercised.",
+            "files_changed": [
+              "common/main/multi.h",
+              "common/main/multiinternal.h",
+              "common/main/net_udp.h",
+              "common/maths/vecmat.cpp",
+              "common/unittest/vecmat.cpp",
+              "similar/main/game.cpp",
+              "similar/main/gameseg.cpp",
+              "similar/main/multi.cpp",
+              "similar/main/net_udp.cpp",
+              "similar/main/physics.cpp"
+            ],
+            "checks_run": [
+              {
+                "command": "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0",
+                "passed": true,
+                "notes": "Built D1X and D2X."
+              },
+              {
+                "command": "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0 register_runtime_test_link_targets=1 check",
+                "passed": true,
+                "notes": "All suites passed outside the sandbox, including both quaternion regressions. PhysicsFS initialization failed inside the sandbox."
+              },
+              {
+                "command": "git diff --check -- common/main common/maths common/unittest similar/main",
+                "passed": true,
+                "notes": "No whitespace errors in the implementation files."
+              }
+            ],
+            "blocked_reason": null,
+            "error": null
+          },
+          "reviewer": {
+            "runner": "agy",
+            "model": "gemini-4-hydrogen-medium",
+            "tier": "competent",
+            "exit_code": 0,
+            "duration_sec": 70.17,
+            "verdict": "APPROVE",
+            "summary": "All six acceptance criteria for P1-03 are met across D1X-Rebirth and D2X-Rebirth. Remote turnroll and 2.5x rotational drag decay are disabled, quaternion packing clamps components to [-32767, 32767] with unit test coverage, pdata cadence uses drift-free std::chrono::steady_clock interval stepping after local physics, and shared sequence numbers prevent delayed MULTI_POSITION packets from overwriting fresher pdata except for explicit reappear updates. Both games and all Boost.Test suites build and pass.",
+            "acceptance_checks": [
+              {
+                "criterion": "Remote ships no longer have PF_TURNROLL set and turnroll is zeroed on extract_quaternionpos.",
+                "evidence": "similar/main/multi.cpp:2458-2465 sets PF_WIGGLE | PF_USES_THRUST on OBJ_PLAYER and only adds PF_TURNROLL when objp.control_source != object::control_type::remote; similar/main/gameseg.cpp:1300 sets objp->mtype.phys_info.turnroll = 0 in extract_quaternionpos.",
+                "passed": true
+              },
+              {
+                "criterion": "do_physics_sim_rot does not decay remote player rotvel at 2.5x drag between packets.",
+                "evidence": "similar/main/physics.cpp:178 guards the 2.5x drag decay loop with obj.control_source != object::control_type::remote && obj.mtype.phys_info.drag.",
+                "passed": true
+              },
+              {
+                "criterion": "vms_quaternion_from_matrix clamps output components to [-32767, 32767] and unit tests verify identity and slightly-denormalized matrices round-trip without sign inversion.",
+                "evidence": "common/maths/vecmat.cpp:651-659 clamps component / 2 to [-32767, 32767] via std::clamp<fix> before casting to int16_t; common/unittest/vecmat.cpp:8-37 adds vm_quaternion_identity_round_trip and vm_quaternion_denormalized_near_identity_keeps_rotation_direction, and build/common/test-vecmat ran 7 test cases with no errors detected.",
+                "passed": true
+              },
+              {
+                "criterion": "pdata send cadence uses drift-free interval stepping and high-res monotonic timing.",
+                "evidence": "similar/main/net_udp.cpp:5579-5598 implements dispatch_table::send_position_update() using std::chrono::steady_clock and advances last_pdata_time += interval * elapsed_intervals; similar/main/game.cpp:2074 and 2112 invoke multi::dispatch->send_position_update() after endlevel/object simulation, and do_protocol_frame no longer sends pdata.",
+                "passed": true
+              },
+              {
+                "criterion": "Delayed MULTI_POSITION cannot regress a ship over a newer pdata update.",
+                "evidence": "common/main/multiinternal.h:27, common/main/net_udp.cpp:180, similar/main/multi.cpp:198-245, 1767-1773, 2765, 2792-2794, and similar/main/net_udp.cpp:5819, 6135, 6188, 6256-6257 share a monotonic uint32_t sequence number across pdata and MULTI_POSITION, rejecting stale regular updates while allowing explicit ship_position_update::reappear updates once without regressing the pdata high-water mark.",
+                "passed": true
+              },
+              {
+                "criterion": "D1X, D2X, and all Boost.Test suites build and pass.",
+                "evidence": "Ran `scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0` (exit 0) and `scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0 register_runtime_test_link_targets=1 check` (exit 0, all test suites passed with no errors detected).",
+                "passed": true
+              }
+            ],
+            "issues": [],
+            "blocked_reason": null,
+            "error": null
+          }
+        }
+      ]
     },
     {
       "id": "P1-04",

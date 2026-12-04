@@ -1297,6 +1297,7 @@ void extract_quaternionpos(fvmobjptr &vmobjptr, fvmsegptr &vmsegptr, const vmobj
 	objp->pos = qpp.pos;
 	objp->mtype.phys_info.velocity = qpp.vel;
 	objp->mtype.phys_info.rotvel = qpp.rotvel;
+	objp->mtype.phys_info.turnroll = 0;
 
 	const auto segnum{qpp.segment};
 	Assert(segnum <= Highest_segment_index);

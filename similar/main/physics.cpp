@@ -175,7 +175,7 @@ static void do_physics_sim_rot(object_base &obj)
 	if (const physics_info &pi{obj.mtype.phys_info}; !(pi.rotvel.x || pi.rotvel.y || pi.rotvel.z || pi.rotthrust.x || pi.rotthrust.y || pi.rotthrust.z))
 		return;
 
-	if (obj.mtype.phys_info.drag)
+	if (obj.control_source != object::control_type::remote && obj.mtype.phys_info.drag)
 	{
 		const fix drag{(obj.mtype.phys_info.drag * 5) / 2};
 		int count{FrameTime / FT};

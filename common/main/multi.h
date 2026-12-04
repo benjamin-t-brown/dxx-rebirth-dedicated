@@ -295,6 +295,7 @@ struct dispatch_table
 	virtual void send_data_direct(std::span<const uint8_t> data, playernum_t pnum, int needack) const = 0;
 	virtual int objnum_is_past(objnum_t objnum) const = 0;
 	virtual void do_protocol_frame(int force, int listen) const = 0;
+	virtual void send_position_update() const = 0;
 	virtual window_event_result level_sync() const = 0;
 	virtual void send_endlevel_packet() const = 0;
 	virtual void kick_player(const _sockaddr &dump_addr, kick_player_reason why) const = 0;
@@ -459,7 +460,15 @@ namespace dsx {
 
 void multi_send_fire(const vms_matrix &orient, int laser_gun, laser_level, int laser_flags, objnum_t laser_track, imobjptridx_t is_bomb_objnum);
 void multi_send_destroy_controlcen(objnum_t objnum, playernum_t player);
-void multi_send_position(object &objnum);
+enum class ship_position_update : uint8_t
+{
+	regular,
+	reappear,
+};
+void multi_send_position(object &, ship_position_update = ship_position_update::regular);
+uint32_t multi_next_position_sequence();
+bool multi_accept_position(playernum_t, uint32_t sequence, ship_position_update);
+void multi_reset_position_sequence(playernum_t);
 void multi_send_kill(vmobjptridx_t objnum);
 void multi_send_remobj(vmobjidx_t objnum);
 void multi_send_door_open(vcsegidx_t segnum, sidenum_t side, wall_flags flag);

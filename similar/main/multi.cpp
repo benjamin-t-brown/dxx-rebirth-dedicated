@@ -1675,6 +1675,57 @@ std::bitset<MAX_PLAYERS> multi_chat_recipients(const std::string_view addressee,
 
 namespace {
 
+struct ship_position_sequences
+{
+	std::optional<uint32_t> latest;
+	std::optional<uint32_t> reappear;
+};
+
+std::array<ship_position_sequences, MAX_PLAYERS> received_position_sequences;
+
+bool position_sequence_is_newer(const uint32_t sequence, const std::optional<uint32_t> previous)
+{
+	if (!previous)
+		return true;
+	// Compare serial numbers across wraparound.
+	const uint32_t distance = sequence - *previous;
+	return distance != 0 && distance < (uint32_t{1} << 31);
+}
+
+}
+
+uint32_t multi_next_position_sequence()
+{
+	static uint32_t sequence = 0;
+	return ++sequence;
+}
+
+void multi_reset_position_sequence(const playernum_t pnum)
+{
+	received_position_sequences[pnum] = {};
+}
+
+bool multi_accept_position(const playernum_t pnum, const uint32_t sequence, const ship_position_update update)
+{
+	auto &received = received_position_sequences[pnum];
+	const bool newer = position_sequence_is_newer(sequence, received.latest);
+	if (update == ship_position_update::reappear)
+	{
+		// Apply each reappearance once and retain the high-water mark for pdata.
+		if (!position_sequence_is_newer(sequence, received.reappear))
+			return false;
+		received.reappear = sequence;
+	}
+	else if (!newer)
+		return false;
+
+	if (newer)
+		received.latest = sequence;
+	return true;
+}
+
+namespace {
+
 static void multi_do_message(const playernum_t pnum, const multiplayer_rspan<multiplayer_command_t::MULTI_MESSAGE> cbuf)
 {
 	std::array<char, MAX_MESSAGE_LEN + 1> message;
@@ -1713,6 +1764,13 @@ static void multi_do_position(object_array &Objects, const playernum_t pnum, con
 	count += 12;
 	qpp.rotvel = multi_get_vector(buf.subspan<9 + 12 + 2 + 12, 12>());
 	count += 12;
+	const auto sequence = GET_INTEL_INT(&buf[count]);
+	count += sizeof(sequence);
+	const auto update = ship_position_update{buf[count]};
+	if (update != ship_position_update::regular && update != ship_position_update::reappear)
+		return;
+	if (!multi_accept_position(pnum, sequence, update))
+		return;
 	extract_quaternionpos(Objects.vmptr, vmsegptr, obj, qpp);
 
 	if (obj->movement_source == object::movement_type::physics)
@@ -2400,7 +2458,11 @@ void multi_reset_player_object(object &objp)
 	objp.mtype.phys_info.mass = Player_ship->mass;
 	objp.mtype.phys_info.drag = Player_ship->drag;
 	if (objp.type == object_type::OBJ_PLAYER)
-		objp.mtype.phys_info.flags = PF_TURNROLL | PF_WIGGLE | PF_USES_THRUST;
+	{
+		objp.mtype.phys_info.flags = PF_WIGGLE | PF_USES_THRUST;
+		if (objp.control_source != object::control_type::remote)
+			objp.mtype.phys_info.flags |= PF_TURNROLL;
+	}
 	else
 		objp.mtype.phys_info.flags &= ~(PF_TURNROLL | PF_LEVELLING | PF_WIGGLE);
 
@@ -2471,7 +2533,7 @@ void multi_send_fire(const vms_matrix &orient, int laser_gun, const laser_level 
 {
 	static fix64 last_fireup_time = 0;
 
-	// provoke positional update if possible (20 times per second max. matches vulcan, the fastest firing weapon)
+	// Flush queued multiplayer commands at most 20 times per second during fire.
 	if (timer_query() >= (last_fireup_time+(F1_0/20)))
 	{
 		multi::dispatch->do_protocol_frame(1, 0);
@@ -2700,7 +2762,7 @@ void multi_send_reappear()
 	auto &Objects = LevelUniqueObjectState.Objects;
 	auto &vmobjptridx = Objects.vmptridx;
 	auto &plr = get_local_player();
-	multi_send_position(vmobjptridx(plr.objnum));
+	multi_send_position(vmobjptridx(plr.objnum), ship_position_update::reappear);
 	multi_command<multiplayer_command_t::MULTI_REAPPEAR> multibuf;
 	multibuf[1] = static_cast<char>(Player_num);
 	PUT_INTEL_SHORT(&multibuf[2], plr.objnum);
@@ -2710,7 +2772,7 @@ void multi_send_reappear()
 
 namespace dsx {
 
-void multi_send_position(object &obj)
+void multi_send_position(object &obj, const ship_position_update update)
 {
 	std::size_t count{1};
 
@@ -2727,7 +2789,9 @@ void multi_send_position(object &obj)
 	count += 12;
 	multi_put_vector(&multibuf[count], qpp.rotvel);
 	count += 12;
-	// 46
+	PUT_INTEL_INT(&multibuf[count], multi_next_position_sequence());
+	count += sizeof(uint32_t);
+	multibuf[count] = underlying_value(update);
 
 	// send twice while first has priority so the next one will be attached to the next bigdata packet
 	multi_send_data(multibuf, multiplayer_data_priority::_1);

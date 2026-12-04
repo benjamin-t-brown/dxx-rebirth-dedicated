@@ -24,7 +24,7 @@
 
 #ifdef DXX_BUILD_DESCENT
 #define for_each_multiplayer_command(VALUE)	\
-	VALUE(MULTI_POSITION              , 1 + quaternionpos::packed_size::value)	\
+	VALUE(MULTI_POSITION              , 1 + quaternionpos::packed_size::value + sizeof(uint32_t) + 1)	\
 	VALUE(MULTI_REAPPEAR              , 4)	\
 	VALUE(MULTI_FIRE                  , 17)	\
 	VALUE(MULTI_FIRE_TRACK            , 20)	\

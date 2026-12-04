@@ -5,6 +5,38 @@
 #define BOOST_TEST_MODULE Rebirth vecmat
 #include <boost/test/unit_test.hpp>
 
+BOOST_AUTO_TEST_CASE(vm_quaternion_identity_round_trip)
+{
+	const auto q = vms_quaternion_from_matrix(vmd_identity_matrix);
+	BOOST_CHECK_EQUAL(q.w, 32767);
+	BOOST_CHECK_EQUAL(q.x, 0);
+	BOOST_CHECK_EQUAL(q.y, 0);
+	BOOST_CHECK_EQUAL(q.z, 0);
+
+	const auto m = vms_matrix_from_quaternion(q);
+	BOOST_CHECK_SMALL(static_cast<double>(m.rvec.x - F1_0), 2.0);
+	BOOST_CHECK_SMALL(static_cast<double>(m.uvec.y - F1_0), 2.0);
+	BOOST_CHECK_SMALL(static_cast<double>(m.fvec.z - F1_0), 2.0);
+}
+
+BOOST_AUTO_TEST_CASE(vm_quaternion_denormalized_near_identity_keeps_rotation_direction)
+{
+	auto m = vmd_identity_matrix;
+	m.rvec.x += 16;
+	m.uvec.y += 16;
+	m.fvec.z += 16;
+	m.rvec.y = -256;
+	m.uvec.x = 256;
+
+	const auto q = vms_quaternion_from_matrix(m);
+	BOOST_CHECK_EQUAL(q.w, 32767);
+	BOOST_CHECK_GT(q.z, 0);
+
+	const auto decoded = vms_matrix_from_quaternion(q);
+	BOOST_CHECK_SMALL(static_cast<double>(decoded.rvec.y - m.rvec.y), 8.0);
+	BOOST_CHECK_SMALL(static_cast<double>(decoded.uvec.x - m.uvec.x), 8.0);
+}
+
 BOOST_AUTO_TEST_CASE(vm_vec_add_0)
 {
 	vms_vector a{.x = 10, .y = 20, .z = 30};

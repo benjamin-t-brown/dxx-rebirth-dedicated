@@ -11,6 +11,7 @@
  */
 
 #include "dxxsconf.h"
+#include <chrono>
 #include <random>
 #include <ranges>
 #include <stdio.h>
@@ -176,7 +177,7 @@ template <>
 constexpr std::size_t upid_length<upid::pong> = 10;
 
 template <>
-constexpr std::size_t upid_length<upid::pdata> = 49;
+constexpr std::size_t upid_length<upid::pdata> = 3 + quaternionpos::packed_size::value + sizeof(uint32_t);
 
 template <upid id>
 using upid_rspan = std::span<const uint8_t, upid_length<id>>;
@@ -217,6 +218,7 @@ struct UDP_frame_info : prohibit_void_ptr<>
 	ubyte				Player_num;
 	player_connection_status connected;
 	quaternionpos			qpp;
+	uint32_t sequence;
 };
 
 enum class join_netgame_status_code : uint8_t
@@ -5574,10 +5576,31 @@ void net_udp_timeout_check(fix64 time)
 namespace dsx {
 namespace multi {
 namespace udp {
+void dispatch_table::send_position_update() const
+{
+	if (!(Game_mode & GM_NETWORK) || !UDP_Socket[0] || !Netgame.PacketsPerSec)
+		return;
+
+	using clock = std::chrono::steady_clock;
+	const auto now = clock::now();
+	const auto interval = std::chrono::duration_cast<clock::duration>(std::chrono::seconds{1}) / Netgame.PacketsPerSec;
+	static auto last_pdata_time = now - interval;
+	const auto elapsed_intervals = (now - last_pdata_time) / interval;
+	if (!elapsed_intervals)
+		return;
+
+	// Skip missed slots after a stall. Send only the current simulation state.
+	last_pdata_time += interval * elapsed_intervals;
+	net_udp_send_pdata();
+#if DXX_BUILD_DESCENT == 2
+	multi_send_thief_frame();
+#endif
+}
+
 void dispatch_table::do_protocol_frame(int force, int listen) const
 {
 	auto &LevelUniqueControlCenterState = LevelUniqueObjectState.ControlCenterState;
-	static fix64 last_pdata_time = 0, last_mdata_time = 16, last_endlevel_time = 32, last_bcast_time = 48, last_resync_time = 64;
+	static fix64 last_mdata_time = 16, last_endlevel_time = 32, last_bcast_time = 48, last_resync_time = 64;
 
 	if (!(Game_mode&GM_NETWORK) || !UDP_Socket[0])
 		return;
@@ -5587,16 +5610,6 @@ void dispatch_table::do_protocol_frame(int force, int listen) const
 	if (WaitForRefuseAnswer && time>(RefuseTimeLimit+(F1_0*12)))
 		WaitForRefuseAnswer=0;
 
-	// Send positional update either in the regular PPS interval OR if forced
-	if (force || (Netgame.PacketsPerSec && time >= (last_pdata_time + (F1_0 / Netgame.PacketsPerSec))))
-	{
-		last_pdata_time = time;
-		net_udp_send_pdata();
-#if DXX_BUILD_DESCENT == 2
-                multi_send_thief_frame();
-#endif
-	}
-	
 	if (force || (time >= (last_mdata_time+(F1_0/10))))
 	{
 		last_mdata_time = time;
@@ -5803,6 +5816,7 @@ void net_udp_noloss_init_mdata_queue(void)
 void net_udp_noloss_clear_mdata_trace(ubyte player_num)
 {
 	con_printf(CON_VERBOSE, "P#%u: Clearing trace list for %i",Player_num, player_num);
+	multi_reset_position_sequence(player_num);
 	for (auto &packet : std::span{UDP_mdata_queue}.first(UDP_mdata_queue_highest))
 		packet.player_ack[player_num] = 1;
 	UDP_plp_ingress[player_num] = {};
@@ -6091,7 +6105,7 @@ void net_udp_send_pdata()
 {
 	auto &Objects = LevelUniqueObjectState.Objects;
 	auto &vmobjptr = Objects.vmptr;
-	std::array<uint8_t, 3 + quaternionpos::packed_size::value> buf;
+	std::array<uint8_t, upid_length<upid::pdata>> buf;
 	std::size_t len{0};
 
 	if (!(Game_mode&GM_NETWORK) || !UDP_Socket[0])
@@ -6118,7 +6132,7 @@ void net_udp_send_pdata()
 	len += 12;
 	multi_put_vector(&buf[len], qpp.rotvel);
 	len += 12;
-	// 46 + 3 = 49
+	PUT_INTEL_INT(&buf[len], multi_next_position_sequence());
 
 	if (multi_i_am_master())
 	{
@@ -6171,6 +6185,7 @@ void net_udp_process_pdata(const upid_rspan<upid::pdata> data, const _sockaddr &
 	len += 12;
 	pd.qpp.rotvel = multi_get_vector(data.subspan<3 + 8 + 12 + 2 + 12, 12>());
 	len += 12;
+	pd.sequence = GET_INTEL_INT(&data[len]);
 
 	if (multi_i_am_master()) // I am host - must relay this packet to others!
 	{
@@ -6238,6 +6253,8 @@ void net_udp_read_pdata_packet(UDP_frame_info *pd)
 	// do not read the packet unless the level is loaded.
 	if (vcplayerptr(Player_num)->connected == player_connection_status::disconnected || vcplayerptr(Player_num)->connected == player_connection_status::waiting)
                 return;
+	if (!multi_accept_position(TheirPlayernum, pd->sequence, ship_position_update::regular))
+		return;
 	//------------ Read the player's ship's object info ----------------------
 	extract_quaternionpos(Objects.vmptr, vmsegptr, TheirObj, pd->qpp);
 	if (TheirObj->movement_source == object::movement_type::physics)

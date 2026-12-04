@@ -11,6 +11,7 @@
  *
  */
 
+#include <algorithm>
 #include <cmath>           // for abs, sqrt
 #include <stdlib.h>
 #include <stdint.h>
@@ -611,7 +612,6 @@ fix vm_dist_to_plane(const vms_vector &checkp,const vms_vector &norm,const vms_v
 // convert vms_matrix to vms_quaternion
 vms_quaternion vms_quaternion_from_matrix(const vms_matrix &m)
 {
-	vms_quaternion rq{};
 	const auto rx{m.rvec.x};
 	const auto ry{m.rvec.y};
 	const auto rz{m.rvec.z};
@@ -648,11 +648,15 @@ vms_quaternion vms_quaternion_from_matrix(const vms_matrix &m)
 		qy = fixdiv(uz + fy, {s});
 		qz = fixmul(fl2f(0.25), {s});
 	}
-	rq.w = qw / 2;
-	rq.x = qx / 2;
-	rq.y = qy / 2;
-	rq.z = qz / 2;
-	return rq;
+	const auto pack_component = [](const fix component) {
+		return static_cast<int16_t>(std::clamp<fix>(component / 2, -32767, 32767));
+	};
+	return vms_quaternion{
+		.w = pack_component(qw),
+		.x = pack_component(qx),
+		.y = pack_component(qy),
+		.z = pack_component(qz),
+	};
 }
 
 // convert vms_quaternion to vms_matrix

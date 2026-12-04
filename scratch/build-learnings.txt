@@ -1,0 +1,197 @@
+DXX-Rebirth local build learnings
+=================================
+
+Date: 2026-12-04
+Host: Windows x86_64, MSYS2 UCRT64 environment
+Repo: C:\progs\dxx-rebirth-dedicated
+
+Environment
+-----------
+- MSYS2 installed at C:\msys64
+- UCRT64 shell: GCC/G++ 15.2.0, Python 3.14.3, SCons 4.10.1, pkgconf 2.5.1
+- Already present: SDL2 2.32.10, SDL2_image, SDL2_mixer, libpng, gcc, pkgconf
+- Missing at first: scons, physfs
+
+Packages installed
+------------------
+  pacman -S --needed ${MINGW_PACKAGE_PREFIX}-physfs ${MINGW_PACKAGE_PREFIX}-scons
+  pacman -S --needed ${MINGW_PACKAGE_PREFIX}-ccache
+  pacman -S --needed ${MINGW_PACKAGE_PREFIX}-boost
+
+Installed:
+- mingw-w64-ucrt-x86_64-physfs 3.2.0
+- mingw-w64-ucrt-x86_64-scons 4.10.1
+- mingw-w64-ucrt-x86_64-ccache 4.12.3
+- mingw-w64-ucrt-x86_64-boost 1.90.0 (plus boost-libs and icu)
+
+Use the UCRT64 terminal, not MINGW64/MSYS.  SDL2 is required; SDL1 is not
+supported on modern systems.  Visual Studio is not supported by upstream.
+
+Basic build commands
+--------------------
+Release build (LTO on by default):
+  scons sdl2=1 -j16
+
+Dev build (faster iteration, LTO off, ccache):
+  scons sdl2=1 lto=0 ccache=ccache -j16
+
+Build only one game:
+  scons sdl2=1 d1x=1 -j16
+  scons sdl2=1 d2x=1 -j16
+
+Clean rebuild:
+  rm -rf build .sconsign.dblite
+
+Show available options:
+  scons -h
+
+Outputs
+-------
+  build/d1x-rebirth/d1x-rebirth.exe
+  build/d2x-rebirth/d2x-rebirth.exe
+
+With LTO (release):    ~10 MB (D1X), ~12 MB (D2X)
+Without LTO (dev):     ~58 MB (D1X), ~65 MB (D2X)
+
+All DLL dependencies resolve when C:\msys64\ucrt64\bin is on PATH.
+
+Benchmarks (both games, -j16, warm OS cache)
+--------------------------------------------
+  Clean, LTO on,  no ccache                    225 s   (baseline)
+  Clean, LTO off, no ccache                    143 s
+  Clean, LTO off, ccache cold (populating)     182 s
+  Clean, LTO off, ccache warm                   34-36 s
+  Incremental real code edit (1 file, LTO off)  10 s
+  No-op scons                                     5 s
+
+ccache reached a ~98.7% hit rate.  Cache usage for the LTO-off build was
+about 45 MB of the 5 GB default.
+
+Key learnings / gotchas
+-----------------------
+1. ccache is not enabled automatically.  It must be passed explicitly:
+     scons ... ccache=ccache
+   (`ccache` is the executable name; an absolute path also works.)
+
+2. LTO is on by default.  The final LTO link serializes ~28 LTRANS jobs and
+   is a large fixed cost.  For dev builds, lto=0 is the single biggest win.
+
+3. Do not mix build flags in the same build directory.  Adding/removing
+   ccache or changing lto changes SCons action signatures and triggers a
+   full rebuild.  If you need dev and release builds side by side, use
+   separate build dirs, e.g.:
+     scons builddir_prefix=dev/ sdl2=1 lto=0 ccache=ccache -j16
+     scons builddir_prefix=release/ sdl2=1 ccache=ccache -j16
+
+4. After deleting build/ and .sconsign.dblite, the *next* build recompiles
+   everything once even with a warm ccache (~35 s).  This is an SCons
+   configure-cache quirk, not a ccache failure.  Subsequent edit builds
+   settle back to one-file rebuilds (~10 s).
+
+5. ccache hashes preprocessed output.  A comment-only edit or a whitespace
+   edit that the preprocessor removes is a cache hit and compiles in ~5 s.
+   A real code change is a cache miss and costs ~10 s (compile + link).
+   Do not benchmark edits using comments.
+
+6. The first build after enabling ccache is slower than no ccache
+   (182 s vs 143 s) because it fills the cache.  It pays off from the next
+   clean rebuild onward.
+
+7. LTO-off executables are much larger (58/65 MB vs 10/12 MB).  Use LTO
+   for anything distributed; LTO-off is fine for local dev.
+
+8. ccache maintenance:
+     ccache -s            # statistics
+     ccache -C            # clear cache
+     ccache --max-size=10G
+
+Unit tests
+----------
+The repo has Boost.Test unit tests, but they are not enabled by default:
+- common/unittest/       12 test files
+- d2x-rebirth/unittest/   2 test files
+That is 14 test binaries and about 115 declared cases.  A few cases are
+compile-time gated by build options (see memdebug below).
+
+Install Boost first:
+  pacman -S --needed ${MINGW_PACKAGE_PREFIX}-boost
+
+MSYS2's Boost 1.90 only ships the -mt ABI import library, while SConstruct
+asks for `-lboost_unit_test_framework` without the -mt suffix.  Local
+workaround (outside the repo):
+  cp /ucrt64/lib/libboost_unit_test_framework-mt.dll.a \
+     /ucrt64/lib/libboost_unit_test_framework.dll.a
+The runtime DLL is /ucrt64/bin/libboost_unit_test_framework-mt.dll.
+
+Run all native tests (builds tests + libcommon only, not the games):
+  scons sdl2=1 lto=0 ccache=ccache \
+        register_runtime_test_link_targets=1 -j16 check
+
+Use a separate builddir to keep test objects away from the game build:
+  scons ... builddir=build-tests ... check
+
+To exercise the 6 memory-allocator tests (otherwise one placeholder runs):
+  scons sdl2=1 lto=0 ccache=ccache memdebug=1 \
+        register_runtime_test_link_targets=1 \
+        builddir=build-tests-memdebug -j16 check
+
+Results on this machine (2026-12-04):
+  default config:  14/14 binaries pass, 108 cases executed
+  memdebug=1:      14/14 binaries pass, 113 cases executed
+
+Windows portability fixes needed (currently applied in the tree):
+1. SDL2's pkg-config adds -Dmain=SDL_main on Windows, and dxxsconf.h
+   writes `#define main SDL_main`.  Boost.Test supplies `main`, so each
+   test needs `#undef main` before including boost/test/unit_test.hpp.
+   mem.cpp already did this; the other 13 test files did not.
+2. common/unittest/physfsrwops.cpp built a std::string directly from a
+   std::filesystem::path.  On Windows the path is wide-backed, so use
+   `(directory / filename).string()`.
+Linux CI never sees these because SDL2 does not define main=SDL_main
+there.  The patch is saved as scratch/windows-test-fixes.patch.
+
+Test target layout:
+  build-tests/common/test-*        # 14 test executables
+  build-tests/common/libcommon.a   # subset of common code used by tests
+
+The `check` alias builds and runs every native test.  The games are not
+built by `check`; combine `. check` if you want both:
+  scons ... register_runtime_test_link_targets=1 -j16 . check
+
+Running the game
+----------------
+- Add C:\msys64\ucrt64\bin to PATH, or copy the required DLLs next to the
+  executable.
+- The batch files in contrib/msys2/ point at the legacy mingw32/mingw64
+  paths.  Adjust them to ucrt64 for a UCRT64 build.
+- Game data is not included.  Put the data files next to the executable:
+  - D1X: descent.hog, descent.pig
+  - D2X demo: d2demo.ham, d2demo.hog, d2demo.pig
+  See INSTALL.markdown for the full list and data download links.
+- Game data can also be supplied with: -hogdir DIRECTORY
+
+Notes on the repo/build system
+------------------------------
+- Build system is SConstruct (SCons), documented in Documentation/building.md.
+- SCons uses content-ish signatures (default MD5-timestamp decider).
+- The build uses precompiled headers only if pch/syspch options are enabled;
+  the default build did not generate any .gch files.
+- Only the main game binary is installed on Windows; it can run from any
+  directory and can be renamed freely.
+
+Recommended daily workflow
+--------------------------
+  # normal edit/build loop
+  scons sdl2=1 lto=0 ccache=ccache -j16
+
+  # before packaging or benchmarking
+  scons sdl2=1 ccache=ccache -j16
+
+Current state at time of writing
+--------------------------------
+- Working tree has 13 modified test files for Windows test support (see
+  the Unit tests section).  No build-system files are modified.
+- build/ contains LTO-off (dev) binaries built with ccache.
+- build-tests/ and build-tests-memdebug/ contain test builds.
+- Both game executables exist and all DLLs resolve.
+- The full test suite passes in both configurations.

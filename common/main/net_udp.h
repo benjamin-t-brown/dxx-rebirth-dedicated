@@ -20,6 +20,12 @@
 #include "d_bitset.h"
 #include <array>
 
+namespace dcx::udp_packet {
+struct change_mission_packet;
+struct vote_state_packet;
+struct server_notice_packet;
+}
+
 // Exported functions
 #ifdef DXX_BUILD_DESCENT
 namespace dsx {
@@ -52,6 +58,15 @@ using udp::dispatch;
 }
 
 window_event_result net_udp_setup_game(const d_select_event &);
+
+/* Host to players: announce the mission and level to be played next. */
+void net_udp_send_change_mission(const udp_packet::change_mission_packet &);
+/* Host to players: describe the map vote.  Each player is told their own vote. */
+void net_udp_send_vote_state(const udp_packet::vote_state_packet &);
+/* Player to host: vote for an option of the current map vote. */
+void net_udp_send_vote_cast(uint8_t option_index);
+/* Host to players: display a message. */
+void net_udp_send_server_notice(const udp_packet::server_notice_packet &);
 }
 #endif
 void net_udp_manual_join_game();
@@ -78,7 +93,7 @@ constexpr std::integral_constant<unsigned, 12> UDP_NETGAMES_PPAGE{}; // Netgames
 }
 #define UDP_NETGAMES_PAGES 75 // Pages available on Netlist (UDP_MAX_NETGAMES/UDP_NETGAMES_PPAGE)
 #define UDP_TIMEOUT (5*F1_0) // 5 seconds disconnect timeout
-#define UDP_MDATA_STOR_QUEUE_SIZE 1024u // Store up to 1024 MDATA packets
+#define UDP_MDATA_STOR_QUEUE_SIZE 1536u // Store up to 1536 MDATA packets (one recipient quota for each of the MAX_PLAYABLE_PLAYERS clients of a dedicated host)
 #define UDP_MDATA_STOR_MIN_FREE_2JOIN 384u // have at least this many free packet slots before we let someone join the game
 inline constexpr unsigned UDP_PACKETS_PER_LISTEN = 256;
 inline constexpr unsigned UDP_MDATA_ORIGIN_BURST = 64;
@@ -110,7 +125,8 @@ struct UDP_netgame_info_lite : public prohibit_void_ptr<>
 #endif
 	ntstring<NETGAME_NAME_LEN> game_name;
 	ntstring<MISSION_NAME_LEN> mission_title;
-	ntstring<8> mission_name;
+	ntstring<MISSION_SLUG_MAX_LENGTH> mission_name;
+	std::array<uint8_t, MISSION_HASH_SIZE> mission_sha256;
 	int32_t                         levelnum;
 	network_game_type               gamemode;
 	ubyte                           RefusePlayers;

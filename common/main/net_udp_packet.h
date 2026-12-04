@@ -112,6 +112,14 @@ constexpr std::size_t endlevel_client_size = 8 + 2 * MAX_PLAYERS;
 	return bytes.size() > offset && bytes.size() - offset <= UPID_MDATA_BUF_SIZE;
 }
 
+/* Largest value of max_numplayers.  Slot 0 is a playable slot unless a
+ * dedicated host occupies it, in which case it adds one extra slot.
+ */
+[[nodiscard]] constexpr unsigned max_netgame_slots(const bool dedicated_host)
+{
+	return MAX_PLAYABLE_PLAYERS + (dedicated_host ? 1u : 0u);
+}
+
 [[nodiscard]] constexpr bool valid_player_counts(const unsigned connected, const unsigned players, const unsigned capacity, const bool forming)
 {
 	// The host can accept more candidates than it will select for a forming game.

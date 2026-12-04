@@ -1,0 +1,493 @@
+/*
+ * This file is part of the DXX-Rebirth project.
+ * See COPYING.txt for license terms.
+ */
+
+#include "dxxsconf.h"
+
+#if DXX_USE_UDP
+#include "net_udp_v17.h"
+#include "player.h"
+#include <limits>
+#endif
+
+#undef main
+#define BOOST_TEST_DYN_LINK
+#define BOOST_TEST_MODULE Rebirth UDP protocol version 17
+#include <boost/test/unit_test.hpp>
+
+#if DXX_USE_UDP
+using namespace dcx;
+using namespace dcx::udp_packet;
+
+namespace {
+
+quaternionpos make_position()
+{
+	quaternionpos q{};
+	q.orient = vms_quaternion{1, -2, 3, -4};
+	q.pos = vms_vector{0x01020304, -0x05060708, 0x090a0b0c};
+	q.segment = static_cast<segnum_t>(0x1234);
+	q.vel = vms_vector{-1, 2, -3};
+	q.rotvel = vms_vector{std::numeric_limits<int32_t>::min(), 0, std::numeric_limits<int32_t>::max()};
+	return q;
+}
+
+change_mission_packet make_change_mission()
+{
+	change_mission_packet p{};
+	p.mission_slug = "descent-2_extra.levels-1";
+	p.levelnum = -2;
+	for (std::size_t i = 0; i != p.sha256.size(); ++i)
+		p.sha256[i] = static_cast<uint8_t>(0xa0 + i);
+	p.game_mode_flags = 0x80010203;
+	return p;
+}
+
+vote_state_packet make_vote_state()
+{
+	vote_state_packet p{};
+	p.phase = vote_phase::voting;
+	p.seconds_remaining = 30;
+	p.options = {
+		vote_option{"d2-levels", "Descent 2 Levels", 1, 3},
+		vote_option{"my.mission", "My Mission", -1, 0},
+	};
+	p.my_vote = 1;
+	return p;
+}
+
+}
+
+BOOST_AUTO_TEST_CASE(protocol_version_is_17_and_older_versions_are_denied)
+{
+	BOOST_TEST(MULTI_PROTO_VERSION == 17);
+	BOOST_TEST(protocol_version_accepted(17));
+	BOOST_TEST(!protocol_version_accepted(16));
+	BOOST_TEST(!protocol_version_accepted(18));
+	BOOST_TEST(!protocol_version_accepted(0));
+}
+
+BOOST_AUTO_TEST_CASE(packet_rate_limits)
+{
+	BOOST_TEST(MAX_PPS == 60);
+	BOOST_TEST(DEFAULT_PPS == 40);
+	BOOST_TEST(DEFAULT_PPS >= MIN_PPS);
+	BOOST_TEST(DEFAULT_PPS <= MAX_PPS);
+}
+
+BOOST_AUTO_TEST_CASE(dedicated_host_does_not_take_a_playable_slot)
+{
+	// Slot 0 is the host.  Slots 1 through 8 are playable when it is virtual.
+	BOOST_TEST(MAX_PLAYABLE_PLAYERS == 8u);
+	BOOST_TEST(MAX_PLAYERS == MAX_PLAYABLE_PLAYERS + 1);
+	BOOST_TEST(!player_connection_is_participant(player_connection_status::dedicated_host));
+	BOOST_TEST(!player_connection_is_participant(player_connection_status::disconnected));
+	for (const auto s : {player_connection_status::playing, player_connection_status::waiting, player_connection_status::died_in_mine,
+		player_connection_status::found_secret, player_connection_status::escape_tunnel, player_connection_status::end_menu})
+		BOOST_TEST(player_connection_is_participant(s));
+	// Team bits cover only the playable players.
+	BOOST_TEST(multi_team_bit(0, false) == 1u);
+	BOOST_TEST(multi_team_bit(7, false) == 0x80u);
+	BOOST_TEST(multi_team_bit(1, true) == 1u);
+	BOOST_TEST(multi_team_bit(MAX_PLAYERS - 1, true) == 0x80u);
+	// Slot 8 shares slot 0's ship appearance, and slot 0 never plays in that case.
+	BOOST_TEST(multi_ship_appearance(MAX_PLAYERS - 1) == 0u);
+}
+
+BOOST_AUTO_TEST_CASE(max_netgame_slots_keeps_8_playable_slots)
+{
+	// A normal host plays in slot 0, so there are exactly 8 slots and 8 start positions.
+	BOOST_TEST(max_netgame_slots(false) == MAX_PLAYABLE_PLAYERS);
+	BOOST_TEST(max_netgame_slots(false) == 8u);
+	// A dedicated host adds a ninth slot that needs no start position.
+	BOOST_TEST(max_netgame_slots(true) == MAX_PLAYERS);
+	BOOST_TEST(valid_player_counts(8, 8, max_netgame_slots(false), false));
+}
+
+BOOST_AUTO_TEST_CASE(pdata_v2_is_55_bytes_and_round_trips)
+{
+	BOOST_TEST(pdata_v2_size == 55u);
+	const pdata_v2 in{3, player_connection_status::playing, make_position(), 0xfffe, 0xdeadbeef};
+	std::array<uint8_t, pdata_v2_size> bytes;
+	write_pdata_v2(bytes, in);
+	BOOST_TEST(bytes[0] == underlying_value(upid::pdata));
+	BOOST_TEST(bytes[1] == 3);
+	// seq and sender_ms follow the quaternionpos, little-endian.
+	BOOST_TEST(bytes[49] == 0xfe);
+	BOOST_TEST(bytes[50] == 0xff);
+	BOOST_TEST(bytes[51] == 0xef);
+	BOOST_TEST(bytes[54] == 0xde);
+	const auto out = read_pdata_v2(bytes);
+	BOOST_REQUIRE(out.has_value());
+	BOOST_TEST(out->player == 3);
+	BOOST_TEST((out->status == player_connection_status::playing));
+	BOOST_TEST(out->seq == 0xfffe);
+	BOOST_TEST(out->sender_ms == 0xdeadbeefu);
+	BOOST_TEST(out->qpp.orient.w == 1);
+	BOOST_TEST(out->qpp.orient.x == -2);
+	BOOST_TEST(out->qpp.orient.y == 3);
+	BOOST_TEST(out->qpp.orient.z == -4);
+	BOOST_TEST(out->qpp.pos.x == 0x01020304);
+	BOOST_TEST(out->qpp.pos.y == -0x05060708);
+	BOOST_TEST(out->qpp.pos.z == 0x090a0b0c);
+	BOOST_TEST(static_cast<uint16_t>(out->qpp.segment) == 0x1234);
+	BOOST_TEST(out->qpp.vel.y == 2);
+	BOOST_TEST(out->qpp.rotvel.x == std::numeric_limits<int32_t>::min());
+	BOOST_TEST(out->qpp.rotvel.z == std::numeric_limits<int32_t>::max());
+}
+
+BOOST_AUTO_TEST_CASE(pdata_v2_rejects_wrong_sizes_and_bad_fields)
+{
+	const pdata_v2 in{1, player_connection_status::playing, make_position(), 1, 1};
+	std::array<uint8_t, pdata_v2_size + 1> bytes{};
+	write_pdata_v2(std::span<uint8_t, pdata_v2_size>{bytes.data(), pdata_v2_size}, in);
+	const std::span packet{bytes};
+	BOOST_TEST(read_pdata_v2(packet.first(pdata_v2_size)).has_value());
+	for (std::size_t size = 0; size < pdata_v2_size; ++size)
+		BOOST_TEST(!read_pdata_v2(packet.first(size)));
+	BOOST_TEST(!read_pdata_v2(packet));	// trailing byte
+	// The 54-byte v16 layout (32-bit sequence) is not accepted.
+	BOOST_TEST(!read_pdata_v2(packet.first(54)));
+	auto mutated = bytes;
+	mutated[0] = underlying_value(upid::mdata_pnorm);
+	BOOST_TEST(!read_pdata_v2(std::span{mutated}.first(pdata_v2_size)));
+	mutated = bytes;
+	mutated[1] = MAX_PLAYERS;
+	BOOST_TEST(!read_pdata_v2(std::span{mutated}.first(pdata_v2_size)));
+	mutated = bytes;
+	mutated[2] = underlying_value(player_connection_status::dedicated_host) + 1;
+	BOOST_TEST(!read_pdata_v2(std::span{mutated}.first(pdata_v2_size)));
+}
+
+BOOST_AUTO_TEST_CASE(sequence_numbers_reject_duplicates_and_reordering)
+{
+	BOOST_TEST(sequence16_is_newer(2, 1));
+	BOOST_TEST(!sequence16_is_newer(1, 1));
+	BOOST_TEST(!sequence16_is_newer(1, 2));
+	BOOST_TEST(sequence16_is_newer(0, 0xffff));	// wraparound
+	BOOST_TEST(sequence16_is_newer(5, 0xfffa));
+	BOOST_TEST(!sequence16_is_newer(0xfffa, 5));
+	BOOST_TEST(sequence16_is_newer(0x8000, 1));	// just under half the range ahead
+	BOOST_TEST(!sequence16_is_newer(0x8001, 1));	// half the range or more is treated as behind
+
+	// Extending to 32 bits keeps counting across the 16-bit wrap.
+	BOOST_TEST(widen_sequence16(10, 11).value() == 11u);
+	BOOST_TEST(!widen_sequence16(10, 10));
+	BOOST_TEST(!widen_sequence16(10, 9));
+	BOOST_TEST(widen_sequence16(0xfffe, 1).value() == 0x10001u);
+	BOOST_TEST(!widen_sequence16(0x10001, 0xfffe));
+	BOOST_TEST(widen_sequence16(0xffffffff, 2).value() == 2u);	// 32-bit wrap
+	uint32_t latest = 0xfff0;
+	for (const uint16_t seq : {0xfff5, 0xfff5, 0xfff3, 0xffff, 0x0001, 0x0001, 0xffff})
+	{
+		if (const auto widened = widen_sequence16(latest, seq))
+			latest = *widened;
+	}
+	BOOST_TEST(latest == 0x10001u);
+}
+
+BOOST_AUTO_TEST_CASE(mission_slugs_accept_only_safe_names_up_to_64_characters)
+{
+	BOOST_TEST(valid_mission_slug("d2x"));
+	BOOST_TEST(valid_mission_slug("Some_Mission-1.2"));
+	BOOST_TEST(valid_mission_slug(std::string(64, 'a')));
+	BOOST_TEST(!valid_mission_slug(std::string(65, 'a')));
+	BOOST_TEST(!valid_mission_slug(""));
+	BOOST_TEST(!valid_mission_slug(".hidden"));
+	BOOST_TEST(!valid_mission_slug("../escape"));
+	BOOST_TEST(!valid_mission_slug("a/b"));
+	BOOST_TEST(!valid_mission_slug("a\\b"));
+	BOOST_TEST(!valid_mission_slug("has space"));
+	BOOST_TEST(!valid_mission_slug(std::string_view("nul\0byte", 8)));
+}
+
+BOOST_AUTO_TEST_CASE(change_mission_round_trips)
+{
+	const auto in = make_change_mission();
+	std::array<uint8_t, change_mission_max_size> buf;
+	const auto length = write_change_mission(buf, in);
+	BOOST_REQUIRE(length.has_value());
+	BOOST_TEST(*length == 1 + 1 + in.mission_slug.size() + 4 + 32 + 4);
+	BOOST_TEST(buf[0] == underlying_value(upid::change_mission));
+	BOOST_TEST(buf[1] == in.mission_slug.size());
+	const auto out = read_change_mission(std::span{buf}.first(*length));
+	BOOST_REQUIRE(out.has_value());
+	BOOST_TEST(out->mission_slug == in.mission_slug);
+	BOOST_TEST(out->levelnum == -2);
+	BOOST_TEST((out->sha256 == in.sha256));
+	BOOST_TEST(out->game_mode_flags == 0x80010203u);
+
+	// A slug of the maximum length fits the buffer.
+	auto longest = in;
+	longest.mission_slug.assign(mission_slug_max_length, 'z');
+	const auto longest_length = write_change_mission(buf, longest);
+	BOOST_REQUIRE(longest_length.has_value());
+	BOOST_TEST(*longest_length == change_mission_max_size);
+	BOOST_TEST(read_change_mission(std::span{buf}.first(*longest_length)).has_value());
+}
+
+BOOST_AUTO_TEST_CASE(change_mission_rejects_truncation_trailing_bytes_and_bad_values)
+{
+	const auto in = make_change_mission();
+	std::array<uint8_t, change_mission_max_size + 1> buf{};
+	const auto length = write_change_mission(std::span{buf}.first(change_mission_max_size), in);
+	BOOST_REQUIRE(length.has_value());
+	for (std::size_t size = 0; size < *length; ++size)
+		BOOST_TEST(!read_change_mission(std::span{buf}.first(size)));
+	BOOST_TEST(read_change_mission(std::span{buf}.first(*length)).has_value());
+	BOOST_TEST(!read_change_mission(std::span{buf}.first(*length + 1)));
+
+	// The writer rejects what the reader would reject.
+	std::array<uint8_t, change_mission_max_size> small;
+	for (std::size_t size = 0; size < *length; ++size)
+		BOOST_TEST(!write_change_mission(std::span{small}.first(size), in));
+	auto bad = in;
+	bad.mission_slug = "bad/slug";
+	BOOST_TEST(!write_change_mission(small, bad));
+	bad = in;
+	bad.mission_slug.assign(mission_slug_max_length + 1, 'a');
+	BOOST_TEST(!write_change_mission(small, bad));
+	bad = in;
+	bad.levelnum = 0;
+	BOOST_TEST(!write_change_mission(small, bad));
+
+	// Length prefix larger than the maximum, or larger than the packet.
+	auto mutated = buf;
+	mutated[1] = mission_slug_max_length + 1;
+	BOOST_TEST(!read_change_mission(std::span{mutated}.first(*length)));
+	mutated = buf;
+	mutated[1] = 0;
+	BOOST_TEST(!read_change_mission(std::span{mutated}.first(*length)));
+	mutated = buf;
+	mutated[1] = UINT8_MAX;
+	BOOST_TEST(!read_change_mission(std::span{mutated}.first(*length)));
+	mutated = buf;
+	mutated[2] = '/';
+	BOOST_TEST(!read_change_mission(std::span{mutated}.first(*length)));
+	mutated = buf;
+	mutated[0] = underlying_value(upid::vote_state);
+	BOOST_TEST(!read_change_mission(std::span{mutated}.first(*length)));
+}
+
+BOOST_AUTO_TEST_CASE(vote_state_round_trips)
+{
+	const auto in = make_vote_state();
+	std::array<uint8_t, vote_state_max_size> buf;
+	const auto length = write_vote_state(buf, in);
+	BOOST_REQUIRE(length.has_value());
+	BOOST_TEST(buf[0] == underlying_value(upid::vote_state));
+	const auto out = read_vote_state(std::span{buf}.first(*length));
+	BOOST_REQUIRE(out.has_value());
+	BOOST_TEST((*out == in));
+
+	// No vote cast yet.
+	auto idle = in;
+	idle.phase = vote_phase::idle;
+	idle.options.clear();
+	idle.my_vote = vote_no_selection;
+	const auto idle_length = write_vote_state(buf, idle);
+	BOOST_REQUIRE(idle_length.has_value());
+	const auto idle_out = read_vote_state(std::span{buf}.first(*idle_length));
+	BOOST_REQUIRE(idle_out.has_value());
+	BOOST_TEST((*idle_out == idle));
+
+	// The largest possible packet fits one datagram.
+	vote_state_packet full{};
+	full.phase = vote_phase::voting;
+	full.my_vote = vote_no_selection;
+	for (unsigned i = 0; i != max_vote_options; ++i)
+		full.options.push_back(vote_option{std::string(mission_slug_max_length, 'a'), std::string(vote_title_max_length, 'T'), 1, 65535});
+	const auto full_length = write_vote_state(buf, full);
+	BOOST_REQUIRE(full_length.has_value());
+	BOOST_TEST(*full_length == vote_state_max_size);
+	BOOST_TEST(*full_length <= UPID_MAX_SIZE);
+	BOOST_TEST(read_vote_state(std::span{buf}.first(*full_length)).has_value());
+}
+
+BOOST_AUTO_TEST_CASE(vote_state_rejects_truncation_trailing_bytes_and_bad_values)
+{
+	const auto in = make_vote_state();
+	std::array<uint8_t, vote_state_max_size + 1> buf{};
+	const auto length = write_vote_state(std::span{buf}.first(vote_state_max_size), in);
+	BOOST_REQUIRE(length.has_value());
+	for (std::size_t size = 0; size < *length; ++size)
+		BOOST_TEST(!read_vote_state(std::span{buf}.first(size)));
+	BOOST_TEST(!read_vote_state(std::span{buf}.first(*length + 1)));
+
+	std::array<uint8_t, vote_state_max_size> small;
+	auto bad = in;
+	bad.my_vote = 2;	// only two options
+	BOOST_TEST(!write_vote_state(small, bad));
+	bad = in;
+	bad.options.resize(max_vote_options + 1, in.options.front());
+	BOOST_TEST(!write_vote_state(small, bad));
+	bad = in;
+	bad.options[0].title.assign(vote_title_max_length + 1, 'x');
+	BOOST_TEST(!write_vote_state(small, bad));
+	bad = in;
+	bad.options[0].title = "tab\there";
+	BOOST_TEST(!write_vote_state(small, bad));
+	bad = in;
+	bad.options[1].slug = "no good";
+	BOOST_TEST(!write_vote_state(small, bad));
+	bad = in;
+	bad.options[1].levelnum = 0;
+	BOOST_TEST(!write_vote_state(small, bad));
+	bad = in;
+	bad.phase = static_cast<vote_phase>(4);
+	BOOST_TEST(!write_vote_state(small, bad));
+	for (std::size_t size = 0; size < *length; ++size)
+		BOOST_TEST(!write_vote_state(std::span{small}.first(size), in));
+
+	auto mutated = buf;
+	mutated[1] = 4;	// phase out of range
+	BOOST_TEST(!read_vote_state(std::span{mutated}.first(*length)));
+	mutated = buf;
+	mutated[4] = max_vote_options + 1;	// too many options
+	BOOST_TEST(!read_vote_state(std::span{mutated}.first(*length)));
+	mutated = buf;
+	mutated[4] = 3;	// claims more options than the packet holds
+	BOOST_TEST(!read_vote_state(std::span{mutated}.first(*length)));
+	mutated = buf;
+	mutated[*length - 1] = 2;	// my_vote beyond the option count
+	BOOST_TEST(!read_vote_state(std::span{mutated}.first(*length)));
+	mutated = buf;
+	mutated[5] = UINT8_MAX;	// first slug length longer than the packet
+	BOOST_TEST(!read_vote_state(std::span{mutated}.first(*length)));
+}
+
+BOOST_AUTO_TEST_CASE(vote_cast_round_trips_and_is_bounds_checked)
+{
+	std::array<uint8_t, vote_cast_size> buf;
+	for (uint8_t i = 0; i != max_vote_options; ++i)
+	{
+		BOOST_REQUIRE(write_vote_cast(buf, i).has_value());
+		BOOST_TEST(buf[0] == underlying_value(upid::vote_cast));
+		const auto out = read_vote_cast(buf);
+		BOOST_REQUIRE(out.has_value());
+		BOOST_TEST(*out == i);
+	}
+	BOOST_TEST(!write_vote_cast(buf, max_vote_options));
+	BOOST_TEST(!write_vote_cast(buf, vote_no_selection));
+	BOOST_TEST(!write_vote_cast(std::span<uint8_t>{buf}.first(1), 0));
+	BOOST_REQUIRE(write_vote_cast(buf, 0));
+	BOOST_TEST(!read_vote_cast(std::span{buf}.first(1)));
+	BOOST_TEST(!read_vote_cast(std::span<const uint8_t>{}));
+	std::array<uint8_t, vote_cast_size + 1> longer{{underlying_value(upid::vote_cast), 0, 0}};
+	BOOST_TEST(!read_vote_cast(longer));
+	buf[1] = max_vote_options;
+	BOOST_TEST(!read_vote_cast(buf));
+	buf[1] = 0;
+	buf[0] = underlying_value(upid::server_notice);
+	BOOST_TEST(!read_vote_cast(buf));
+}
+
+BOOST_AUTO_TEST_CASE(server_notice_round_trips_and_is_bounds_checked)
+{
+	std::array<uint8_t, server_notice_max_size + 1> buf{};
+	const std::span packet{buf};
+	for (const auto severity : {notice_severity::info, notice_severity::warning, notice_severity::error})
+	{
+		const server_notice_packet in{severity, "Map change in 10 seconds"};
+		const auto length = write_server_notice(packet.first(server_notice_max_size), in);
+		BOOST_REQUIRE(length.has_value());
+		BOOST_TEST(buf[0] == underlying_value(upid::server_notice));
+		const auto out = read_server_notice(packet.first(*length));
+		BOOST_REQUIRE(out.has_value());
+		BOOST_TEST((*out == in));
+		for (std::size_t size = 0; size < *length; ++size)
+			BOOST_TEST(!read_server_notice(packet.first(size)));
+		BOOST_TEST(!read_server_notice(packet.first(*length + 1)));
+		for (std::size_t size = 0; size < *length; ++size)
+			BOOST_TEST(!write_server_notice(packet.first(size), in));
+	}
+
+	const server_notice_packet longest{notice_severity::info, std::string(server_notice_max_length, 'n')};
+	const auto longest_length = write_server_notice(packet.first(server_notice_max_size), longest);
+	BOOST_REQUIRE(longest_length.has_value());
+	BOOST_TEST(*longest_length == server_notice_max_size);
+	BOOST_TEST(read_server_notice(packet.first(*longest_length)).has_value());
+
+	const auto small = packet.first(server_notice_max_size);
+	BOOST_TEST(!write_server_notice(small, {notice_severity::info, ""}));
+	BOOST_TEST(!write_server_notice(small, {notice_severity::info, std::string(server_notice_max_length + 1, 'n')}));
+	BOOST_TEST(!write_server_notice(small, {notice_severity::info, "bell\a"}));
+	BOOST_TEST(!write_server_notice(small, {static_cast<notice_severity>(3), "x"}));
+
+	const auto good = write_server_notice(small, {notice_severity::warning, "hello"});
+	BOOST_REQUIRE(good.has_value());
+	auto mutated = buf;
+	mutated[1] = 3;	// severity out of range
+	BOOST_TEST(!read_server_notice(std::span{mutated}.first(*good)));
+	mutated = buf;
+	mutated[2] = 4;	// length shorter than the text leaves a trailing byte
+	BOOST_TEST(!read_server_notice(std::span{mutated}.first(*good)));
+	mutated = buf;
+	mutated[2] = 6;	// length longer than the packet
+	BOOST_TEST(!read_server_notice(std::span{mutated}.first(*good)));
+	mutated = buf;
+	mutated[2] = 0;	// empty text
+	BOOST_TEST(!read_server_notice(std::span{mutated}.first(*good)));
+	mutated = buf;
+	mutated[3] = 0x01;	// control character
+	BOOST_TEST(!read_server_notice(std::span{mutated}.first(*good)));
+	mutated = buf;
+	mutated[2] = UINT8_MAX;	// exceeds the text limit
+	BOOST_TEST(!read_server_notice(std::span{mutated}.first(*good)));
+}
+
+BOOST_AUTO_TEST_CASE(mission_hash_requires_all_32_bytes)
+{
+	std::array<uint8_t, mission_hash_size> bytes;
+	for (std::size_t i = 0; i != bytes.size(); ++i)
+		bytes[i] = static_cast<uint8_t>(i + 1);
+	{
+		reader input(bytes);
+		const auto hash = read_mission_hash(input);
+		BOOST_TEST(input.done());
+		BOOST_TEST((hash == bytes));
+	}
+	for (std::size_t size = 0; size < bytes.size(); ++size)
+	{
+		reader input(std::span{bytes}.first(size));
+		const auto hash = read_mission_hash(input);
+		BOOST_TEST(!input.done());
+		BOOST_TEST((hash == mission_hash{}));
+	}
+}
+
+BOOST_AUTO_TEST_CASE(mission_text_up_to_64_characters_is_read_from_game_info)
+{
+	// game_info carries the slug as a NUL-terminated string, then the hash.
+	std::array<uint8_t, mission_slug_max_length + mission_hash_size> bytes{};
+	std::fill_n(bytes.begin(), mission_slug_max_length, 's');
+	reader input(bytes);
+	ntstring<MISSION_SLUG_MAX_LENGTH> slug;
+	input.text(slug);
+	const auto hash = read_mission_hash(input);
+	BOOST_TEST(input.done());
+	BOOST_TEST(std::string_view(slug.data()) == std::string(mission_slug_max_length, 's'));
+	BOOST_TEST((hash == mission_hash{}));
+}
+
+BOOST_AUTO_TEST_CASE(version_17_opcodes_are_distinct)
+{
+	const std::array<uint8_t, 4> codes{{
+		underlying_value(upid::change_mission),
+		underlying_value(upid::vote_state),
+		underlying_value(upid::vote_cast),
+		underlying_value(upid::server_notice),
+	}};
+	for (std::size_t i = 0; i != codes.size(); ++i)
+	{
+		BOOST_TEST(codes[i] > underlying_value(upid::mdata_ack));
+		for (std::size_t j = i + 1; j != codes.size(); ++j)
+			BOOST_TEST(codes[i] != codes[j]);
+	}
+}
+#else
+BOOST_AUTO_TEST_CASE(udp_disabled)
+{
+}
+#endif

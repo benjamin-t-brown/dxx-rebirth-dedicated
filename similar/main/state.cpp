@@ -1714,12 +1714,19 @@ int state_save_all_sub(const char *filename, const char *desc)
 		const auto shields{plrobj.shields};
 		const relocated_player_data rpd{shields, 0, 0, 0, 0};
 		// I know, I know we only allow 4 players in coop. I screwed that up. But if we ever allow 8 players in coop, who's gonna laugh then?
-		range_for (auto &i, partial_const_range(Players, MAX_PLAYERS))
+		range_for (auto &i, partial_const_range(Players, MAX_PLAYABLE_PLAYERS))
 		{
 			state_write_player(fp, i, rpd, player_info);
 		}
 		PHYSFSX_writeBytes(fp, Netgame.mission_title.data(), Netgame.mission_title.size());
-		PHYSFSX_writeBytes(fp, Netgame.mission_name.data(), Netgame.mission_name.size());
+		{
+			/* The savegame format holds an 8 character name.  The full mission
+			 * is identified by the path stored elsewhere in the savegame.
+			 */
+			std::array<char, 9> a{};
+			std::copy_n(Netgame.mission_name.data(), a.size() - 1, a.begin());
+			PHYSFSX_writeBytes(fp, a.data(), a.size());
+		}
 		PHYSFSX_writeBytes(fp, &Netgame.levelnum, sizeof(int));
 		PHYSFSX_writeBytes(fp, &Netgame.difficulty, sizeof(ubyte));
 		PHYSFSX_writeBytes(fp, &Netgame.game_status, sizeof(ubyte));
@@ -1853,7 +1860,7 @@ int state_restore_all_sub(const d_level_shared_destructible_light_state &LevelSh
 	auto &vmobjptridx = Objects.vmptridx;
 	auto &RobotCenters = LevelSharedRobotcenterState.RobotCenters;
 	auto &Station = LevelUniqueFuelcenterState.Station;
-	int coop_player_got[MAX_PLAYERS], coop_org_objnum = get_local_player().objnum;
+	int coop_player_got[MAX_PLAYABLE_PLAYERS], coop_org_objnum = get_local_player().objnum;
 	std::array<per_side_array<texture1_value>, MAX_SEGMENTS> TempTmapNum;
 	std::array<per_side_array<texture2_value>, MAX_SEGMENTS> TempTmapNum2;
 
@@ -2465,10 +2472,10 @@ int state_restore_all_sub(const d_level_shared_destructible_light_state &LevelSh
 // Read Coop Info
 	if (+(Game_mode & GM_MULTI_COOP))
 	{
-		player restore_players[MAX_PLAYERS];
-		object restore_objects[MAX_PLAYERS];
+		player restore_players[MAX_PLAYABLE_PLAYERS];
+		object restore_objects[MAX_PLAYABLE_PLAYERS];
 
-		for (playernum_t i = 0; i < MAX_PLAYERS; i++) 
+		for (playernum_t i = 0; i < MAX_PLAYABLE_PLAYERS; i++) 
 		{
 			// prepare arrays for mapping our players below
 			coop_player_got[i] = 0;
@@ -2492,9 +2499,9 @@ int state_restore_all_sub(const d_level_shared_destructible_light_state &LevelSh
 				multi_reset_player_object(obj);
 			}
 		}
-		for (playernum_t i = 0; i < MAX_PLAYERS; i++) // copy restored players to the current slots
+		for (playernum_t i = 0; i < MAX_PLAYABLE_PLAYERS; i++) // copy restored players to the current slots
 		{
-			for (unsigned j = 0; j < MAX_PLAYERS; j++)
+			for (unsigned j = 0; j < MAX_PLAYABLE_PLAYERS; j++)
 			{
 				// map stored players to current players depending on their unique (which we made sure) callsign
 				if (vcplayerptr(i)->connected == player_connection_status::playing && restore_players[j].connected == player_connection_status::playing && vcplayerptr(i)->callsign == restore_players[j].callsign)
@@ -2533,7 +2540,7 @@ int state_restore_all_sub(const d_level_shared_destructible_light_state &LevelSh
 		{
 			std::array<char, 9> a;
 			PHYSFSX_readBytes(fp, a, a.size());
-			Netgame.mission_name.copy_if(a);
+			Netgame.mission_name.copy_if(a.data(), a.size());
 		}
 		Netgame.levelnum = {PHYSFSX_readSXE32(fp, swap)};
 		PHYSFSX_readBytes(fp, &Netgame.difficulty, sizeof(ubyte));
@@ -2542,7 +2549,7 @@ int state_restore_all_sub(const d_level_shared_destructible_light_state &LevelSh
 		PHYSFSX_readBytes(fp, &Netgame.max_numplayers, sizeof(ubyte));
 		PHYSFSX_readBytes(fp, &Netgame.numconnected, sizeof(ubyte));
 		Netgame.level_time = {PHYSFSX_readSXE32(fp, swap)};
-		for (playernum_t i = 0; i < MAX_PLAYERS; i++)
+		for (playernum_t i = 0; i < MAX_PLAYABLE_PLAYERS; i++)
 		{
 			const auto &&objp = vmobjptr(vcplayerptr(i)->objnum);
 			auto &pi = objp->ctype.player_info;
@@ -2550,7 +2557,7 @@ int state_restore_all_sub(const d_level_shared_destructible_light_state &LevelSh
 			Netgame.player_score[i] = pi.mission.score;
 			Netgame.net_player_flags[i] = pi.powerup_flags;
 		}
-		for (playernum_t i = 0; i < MAX_PLAYERS; i++) // Disconnect connected players not available in this Savegame
+		for (playernum_t i = 0; i < MAX_PLAYABLE_PLAYERS; i++) // Disconnect connected players not available in this Savegame
 			if (!coop_player_got[i] && vcplayerptr(i)->connected == player_connection_status::playing)
 				multi_disconnect_player(i);
 		Viewer = ConsoleObject = &get_local_plrobj(); // make sure Viewer and ConsoleObject are set up (which we skipped by not using InitPlayerObject but we need since objects changed while loading)

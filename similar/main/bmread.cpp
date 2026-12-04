@@ -2114,7 +2114,7 @@ void bm_read_player_ship(void)
 	if (First_multi_bitmap_num==-1)
 		first_bitmap_num[n_models] = N_ObjBitmapPtrs;
 
-	Assert(last_multi_bitmap_num-First_multi_bitmap_num == (MAX_PLAYERS-1)*2);
+	Assert(last_multi_bitmap_num-First_multi_bitmap_num == (MAX_PLAYABLE_PLAYERS-1)*2);
 
 	auto &Polygon_models = LevelSharedPolygonModelState.Polygon_models;
 	auto previous_model_num = polygon_model_index::None;

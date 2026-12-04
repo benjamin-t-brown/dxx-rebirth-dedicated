@@ -475,12 +475,17 @@ static void gameseq_init_network_players(const d_robot_info_array &Robot_info, o
 		}
 #endif
 	}
-	if (multiplayer_coop)
+	/* A dedicated host holds slot 0 without playing, so MAX_PLAYABLE_PLAYERS
+	 * playable players need one more start than the level provides.  Generate
+	 * it the same way as missing cooperative starts.
+	 */
+	const auto dedicated_host = +(Game_mode & GM_MULTI) && multi_has_dedicated_host(Netgame);
+	if (multiplayer_coop || dedicated_host)
 	{
 	const unsigned total_required_num_starts = Netgame.max_numplayers;
 	if (k < total_required_num_starts)
 	{
-		con_printf(CON_NORMAL, "Insufficient cooperative starts found in mission \"%s\" level %u (need %u, found %u).  Generating extra starts...", Current_mission->path.c_str(), Current_level_num, total_required_num_starts, k);
+		con_printf(CON_NORMAL, "Insufficient starts found in mission \"%s\" level %u (need %u, found %u).  Generating extra starts...", Current_mission->path.c_str(), Current_level_num, total_required_num_starts, k);
 		/*
 		 * First, try displacing the starts within the existing segment.
 		 */
@@ -490,6 +495,20 @@ static void gameseq_init_network_players(const d_robot_info_array &Robot_info, o
 	}
 	else
 		con_printf(CON_NORMAL, "Found %u cooperative starts in mission \"%s\" level %u.", k, Current_mission->path.c_str(), Current_level_num);
+	}
+	if (dedicated_host && k > 1)
+	{
+		/* Give the host the last start, which is a copy if the level had only
+		 * MAX_PLAYABLE_PLAYERS, so that the playable slots keep the level's
+		 * own starts.
+		 */
+		const unsigned last{k - 1};
+		auto &host_player = *vmplayerptr(0u);
+		auto &last_player = *vmplayerptr(last);
+		std::swap(Player_init[0], Player_init[last]);
+		std::swap(host_player.objnum, last_player.objnum);
+		set_player_id(*Objects.vmptr(host_player.objnum), 0);
+		set_player_id(*Objects.vmptr(last_player.objnum), last);
 	}
 	NumNetPlayerPositions = k;
 }
@@ -506,7 +525,9 @@ void gameseq_remove_unused_players(const d_robot_info_array &Robot_info)
 	{
 		for (unsigned i = 0; i < NumNetPlayerPositions; ++i)
 		{
-			if (vcplayerptr(i)->connected == player_connection_status::disconnected || i >= N_players)
+			const auto connected = vcplayerptr(i)->connected;
+			/* The start held by a dedicated host is never a playable ship. */
+			if ((connected == player_connection_status::disconnected || connected == player_connection_status::dedicated_host || i >= N_players) && i != Player_num)
 			{
 				multi_make_player_ghost(i);
 			}
@@ -2256,7 +2277,7 @@ public:
 			const auto &&candidate_segp = vcsegptridx(candidate.segnum);
 			for (playernum_t i = N_players; i--;)
 			{
-				if (i == player_num)
+				if (i == player_num || vcplayerptr(i)->connected == player_connection_status::dedicated_host)
 					continue;
 				const auto &&objp = vmobjptr(vcplayerptr(i)->objnum);
 				if (objp->type != object_type::OBJ_PLAYER)
@@ -2267,12 +2288,17 @@ public:
 			}
 			return closest_dist;
 		};
-		const auto max_spawn_sites = std::min<unsigned>(NumNetPlayerPositions, sites.size());
+		/* The start in slot 0 belongs to a dedicated host, which does not
+		 * play, so players are never spawned there.
+		 */
+		const auto spawn_end = std::min<unsigned>(NumNetPlayerPositions, sites.size());
+		const auto spawn_begin = std::min<unsigned>(multi_has_dedicated_host(Netgame) ? 1u : 0u, spawn_end);
+		const auto max_spawn_sites = spawn_end - spawn_begin;
 		for (playernum_t i = max_spawn_sites; i--;)
 		{
 			auto &s = sites[i];
-			s.first = i;
-			s.second = find_closest_player(Player_init[i]);
+			s.first = i + spawn_begin;
+			s.second = find_closest_player(Player_init[i + spawn_begin]);
 		}
 		const unsigned SecludedSpawns = Netgame.SecludedSpawns + 1;
 		if (max_spawn_sites > SecludedSpawns)

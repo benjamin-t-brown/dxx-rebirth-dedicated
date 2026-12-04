@@ -3593,7 +3593,7 @@ static void hud_show_kill_list(fvcobjptr &vcobjptr, grs_canvas &canvas, const ga
 		}
 		else
 		{
-			color = player_rgb[static_cast<player_ship_color>(player_num)];
+			color = player_rgb[get_player_color(player_num)];
 		}
 		fontcolor = BM_XRGB(color.r, color.g, color.b);
 		gr_set_fontcolor(canvas, fontcolor, TRANSPARENCY_COLOR);

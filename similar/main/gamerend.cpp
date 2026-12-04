@@ -241,7 +241,7 @@ static void show_netplayerinfo(grs_canvas &canvas)
 	for (unsigned i = 0; i < MAX_PLAYERS; ++i)
 	{
 		auto &plr = *vcplayerptr(i);
-		if (plr.connected == player_connection_status::disconnected)
+		if (!player_connection_is_participant(plr.connected))
 			continue;
 
 		y += line_spacing;

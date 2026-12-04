@@ -55,7 +55,16 @@ enum class player_connection_status : uint8_t
 	found_secret,
 	escape_tunnel,
 	end_menu,
+	dedicated_host,	// slot 0 only: a host that is present but does not play
 };
+
+/* A dedicated host occupies slot 0 but has no ship, score, or team.  Code that
+ * counts or iterates over the players of a game uses this to skip it.
+ */
+[[nodiscard]] constexpr bool player_connection_is_participant(const player_connection_status s)
+{
+	return s != player_connection_status::disconnected && s != player_connection_status::dedicated_host;
+}
 
 enum class team_number : uint8_t
 {

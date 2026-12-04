@@ -779,10 +779,322 @@
         "rationale": "Cross-cutting wire protocol and MAX_PLAYERS/slot-0 invariants affect many subsystems."
       },
       "max_attempts": 3,
-      "status": "pending",
-      "attempts": 0,
+      "status": "done",
+      "attempts": 2,
       "blocked_reason": null,
-      "history": []
+      "history": [
+        {
+          "attempt": 1,
+          "started_at": "2026-12-04T22:54:33Z",
+          "finished_at": "2026-12-04T22:55:00Z",
+          "log_dir": "C:\\progs\\dxx-rebirth-dedicated\\orchestrator\\runs\\P1-04\\attempt_1",
+          "implementor": {
+            "runner": "codex",
+            "model": "gpt-6.2-sol",
+            "tier": "smart",
+            "exit_code": 1,
+            "duration_sec": 26.9,
+            "status": "ERROR",
+            "summary": "",
+            "files_changed": [],
+            "checks_run": [],
+            "blocked_reason": null,
+            "error": "codex exited with code 1 and no valid JSON result."
+          },
+          "reviewer": null
+        },
+        {
+          "attempt": 2,
+          "started_at": "2026-12-04T22:55:00Z",
+          "finished_at": "2026-12-04T22:55:03Z",
+          "log_dir": "C:\\progs\\dxx-rebirth-dedicated\\orchestrator\\runs\\P1-04\\attempt_2",
+          "implementor": {
+            "runner": "codex",
+            "model": "gpt-6.2-sol",
+            "tier": "smart",
+            "exit_code": 1,
+            "duration_sec": 3.09,
+            "status": "ERROR",
+            "summary": "",
+            "files_changed": [],
+            "checks_run": [],
+            "blocked_reason": null,
+            "error": "codex exited with code 1 and no valid JSON result."
+          },
+          "reviewer": null
+        },
+        {
+          "attempt": 3,
+          "started_at": "2026-12-04T22:55:03Z",
+          "finished_at": "2026-12-04T22:55:06Z",
+          "log_dir": "C:\\progs\\dxx-rebirth-dedicated\\orchestrator\\runs\\P1-04\\attempt_3",
+          "implementor": {
+            "runner": "codex",
+            "model": "gpt-6.2-sol",
+            "tier": "smart",
+            "exit_code": 1,
+            "duration_sec": 3.11,
+            "status": "ERROR",
+            "summary": "",
+            "files_changed": [],
+            "checks_run": [],
+            "blocked_reason": null,
+            "error": "codex exited with code 1 and no valid JSON result."
+          },
+          "reviewer": null
+        },
+        {
+          "event": "facilitator_unblock",
+          "timestamp": "2026-12-04T23:00:55Z",
+          "note": "Switched from Codex (usage limit) to Claude Sonnet.",
+          "reset_attempts": true
+        },
+        {
+          "attempt": 1,
+          "started_at": "2026-12-04T23:04:41Z",
+          "finished_at": "2026-12-04T23:04:42Z",
+          "log_dir": "C:\\progs\\dxx-rebirth-dedicated\\orchestrator\\runs\\P1-04\\attempt_1",
+          "implementor": {
+            "runner": "claude",
+            "model": "sonnet",
+            "tier": "smart",
+            "exit_code": 1,
+            "duration_sec": 1.14,
+            "status": "ERROR",
+            "summary": "",
+            "files_changed": [],
+            "checks_run": [],
+            "blocked_reason": null,
+            "error": "claude exited with code 1 and no valid JSON result."
+          },
+          "reviewer": null
+        },
+        {
+          "attempt": 2,
+          "started_at": "2026-12-04T23:04:42Z",
+          "finished_at": "2026-12-04T23:04:43Z",
+          "log_dir": "C:\\progs\\dxx-rebirth-dedicated\\orchestrator\\runs\\P1-04\\attempt_2",
+          "implementor": {
+            "runner": "claude",
+            "model": "sonnet",
+            "tier": "smart",
+            "exit_code": 1,
+            "duration_sec": 0.59,
+            "status": "ERROR",
+            "summary": "",
+            "files_changed": [],
+            "checks_run": [],
+            "blocked_reason": null,
+            "error": "claude exited with code 1 and no valid JSON result."
+          },
+          "reviewer": null
+        },
+        {
+          "attempt": 3,
+          "started_at": "2026-12-04T23:04:43Z",
+          "finished_at": "2026-12-04T23:04:44Z",
+          "log_dir": "C:\\progs\\dxx-rebirth-dedicated\\orchestrator\\runs\\P1-04\\attempt_3",
+          "implementor": {
+            "runner": "claude",
+            "model": "sonnet",
+            "tier": "smart",
+            "exit_code": 1,
+            "duration_sec": 0.63,
+            "status": "ERROR",
+            "summary": "",
+            "files_changed": [],
+            "checks_run": [],
+            "blocked_reason": null,
+            "error": "claude exited with code 1 and no valid JSON result."
+          },
+          "reviewer": null
+        },
+        {
+          "event": "facilitator_unblock",
+          "timestamp": "2026-12-04T23:05:03Z",
+          "note": "Fixed Claude --json-schema  draft compatibility.",
+          "reset_attempts": true
+        },
+        {
+          "attempt": 1,
+          "started_at": "2026-12-04T23:06:59Z",
+          "finished_at": "2026-12-04T23:20:52Z",
+          "log_dir": "C:\\progs\\dxx-rebirth-dedicated\\orchestrator\\runs\\P1-04\\attempt_1",
+          "implementor": {
+            "runner": "claude",
+            "model": "sonnet",
+            "tier": "smart",
+            "exit_code": 0,
+            "duration_sec": 760.91,
+            "status": "DONE",
+            "summary": "Both required commands pass: the D1X and D2X build is clean with 0 warnings, and the full `check` run passes. No networked or two-process runtime test was done. I changed no other task's files and did not touch queue.json or git. MULTI_PROTO_VERSION was already 17 from P1-01, so I did not change it.\n\n**Not done or limited:**\n- No code path sets `dedicated_host` yet; slot 0 handling is in place but a dedicated-server startup belongs to a later task.\n- The mission hash is a field on the wire but nothing computes SHA-256 yet; hosts send all zeros, meaning \"no hash\".\n- `change_mission` and `vote_state` are validated and stored but nothing consumes them yet; server notices are shown as HUD messages.\n- Coop savegames keep the old 8-character mission name, since the format is unchanged.\n\n**Protocol v17**\n- **Version rejection:** a v16 requester is answered with `version_deny`, through a new `protocol_version_accepted()` helper. A v16 `pdata` is rejected by its size.\n- **`pdata_v2`:**\n  - It is now a 55-byte packet carrying `uint16_t seq` and `uint32_t sender_ms`.\n  - The receiver widens the 16-bit sequence against the shared 32-bit counter, so duplicates and out-of-order packets are rejected across wraparound, and a reappear packet still blocks older position data.\n  - `MAX_PPS` is 60 and the default is 40.\n- **Mission slug and hash:** the 8-character `mission_name` is now a 64-character slug plus a 32-byte hash. Both are in the `game_info` and `sync` packets and in the lite listing.\n- **New packets:** `change_mission`, `vote_state`, `vote_cast` and `server_notice` have bounds-checked serializers and readers, in the new header `common/main/net_udp_v17.h`. The opcodes are 27 to 30, above the tracker range. Receive handlers and send helpers are in `net_udp.cpp`.\n- **Moved enum:** the `upid` enum moved from `net_udp.cpp` into that header so tests can use it.\n\n**Dedicated host in slot 0**\n- **Slot counts:**\n  - `MAX_PLAYERS` is 9 and `MAX_PLAYABLE_PLAYERS` is 8. Savegames, demos, ship textures and the editor use the playable count, so their formats are unchanged.\n  - `max_numplayers` now means slot count including the host slot.\n- **Excluded from play:**\n  - **net_udp:** the heavy `game_info` reader and the host `endlevel` packet accept `dedicated_host` only for slot 0, and the sync packet no longer overwrites it.\n  - **multi:** bounty target, kill-goal winner, kill list, team bits and chat team resolution skip it.\n  - **gameseq:** the host start is the last start (a generated copy when needed), so the playable slots keep the level's own starts, and it is never a respawn site.\n  - **kmatrix:** the matrix and the wait loop skip it.\n- **Team bit offset:** team bits are offset by one slot when slot 0 is the dedicated host.\n- **Ship appearance:** slot 8 shares slot 0's ship colour and texture (`multi_ship_appearance`).\n- **Queue size:** `UDP_MDATA_STOR_QUEUE_SIZE` went from 1024 to 1536, because 8 clients at the per-recipient quota no longer fit in 1024.\n\n**Tests:** new `common/unittest/net_udp_v17.cpp`, registered for D1X and D2X in `SConstruct`. It covers:\n- round-trips of every v17 packet\n- truncation, trailing-byte and bad-value rejection\n- exact packet sizes (`pdata_v2` is 55 bytes)\n- sequence ordering and wraparound\n- slug validation\n- the version gate\n- slot and team-bit helpers\n\nI also updated the P1-02 authorization test for the 9-bit recipient mask and added a dedicated-host team-chat case.",
+            "files_changed": [
+              "SConstruct",
+              "common/main/fwd-player.h",
+              "common/main/multi.h",
+              "common/main/multi_authorize.h",
+              "common/main/net_udp.h",
+              "common/main/net_udp_v17.h",
+              "common/main/player.h",
+              "common/unittest/net_udp_v17.cpp",
+              "common/unittest/net_udp_authorization.cpp",
+              "similar/editor/eobject.cpp",
+              "similar/main/bmread.cpp",
+              "similar/main/dumpmine.cpp",
+              "similar/main/gamerend.cpp",
+              "similar/main/gameseq.cpp",
+              "similar/main/gauges.cpp",
+              "similar/main/kmatrix.cpp",
+              "similar/main/multi.cpp",
+              "similar/main/net_udp.cpp",
+              "similar/main/newdemo.cpp",
+              "similar/main/state.cpp"
+            ],
+            "checks_run": [
+              {
+                "command": "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0",
+                "passed": true,
+                "notes": "D1X and D2X build with exit 0 and zero compiler warnings or errors. PATH was set to /c/progs/msys2/ucrt64/bin. Log is build/p1-04-build.log."
+              },
+              {
+                "command": "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0 register_runtime_test_link_targets=1 check",
+                "passed": true,
+                "notes": "Exit 0; every test binary reports no errors, including the new test-net-udp-v17-d1x and test-net-udp-v17-d2x and the updated test-net-udp-authorization-d1x and d2x. Log is build/p1-04-check.log."
+              }
+            ],
+            "blocked_reason": null,
+            "error": null
+          },
+          "reviewer": {
+            "runner": "claude",
+            "model": "sonnet",
+            "tier": "smart",
+            "exit_code": 0,
+            "duration_sec": 71.87,
+            "verdict": "REQUEST_CHANGES",
+            "summary": "Both verification commands pass: I re-ran them, the D1X and D2X build has no warnings, and the full `check` run exits 0 with test-net-udp-v17-d1x/d2x and the updated authorization tests passing. The pure wire-format code in common/main/net_udp_v17.h is good: bounds-checked, rejects trailing bytes, and pdata_v2 is exactly 55 bytes. One major regression remains. `MAX_PLAYERS` is now 9 and `net_udp_setup_game` still sets `Netgame.max_numplayers = MAX_PLAYERS`, which breaks the default non-dedicated host (details in the issue below). The new tests do not cover this. Nothing sets `dedicated_host` yet, so this case is the only one reachable today.",
+            "acceptance_checks": [
+              {
+                "criterion": "MULTI_PROTO_VERSION is 17; legacy v16 packets are cleanly rejected with version_deny",
+                "passed": true,
+                "evidence": "multi.h has MULTI_PROTO_VERSION{17}. net_udp_check_game_info_request now calls udp_packet::protocol_version_accepted(), which returns version_mismatch and so version_deny. A v16 pdata is rejected by size (55 vs 51 bytes). The test case protocol_version_is_17_and_older_versions_are_denied exists and passes."
+              },
+              {
+                "criterion": "Virtual slot-0 dedicated_host is supported across net_udp, multi, gameseq and kmatrix without breaking 8 playable slots",
+                "passed": false,
+                "evidence": "The handling code is present: net_udp game_info and endlevel validation, the multi.cpp bounty/kill-list/killgoal/team-bit/chat paths, the gameseq host start and respawn exclusion, and kmatrix_player_count(). However MAX_PLAYERS is now 9 and net_udp_setup_game still sets Netgame.max_numplayers = MAX_PLAYERS (net_udp.cpp ~4715). A normal non-dedicated game therefore defaults to a 9-player cap. net_udp_send_sync aborts with 'Not enough start positions (set 9 got 8)' on standard 8-start levels. With the slider lowered, a non-dedicated game would still accept a 9th player that has no start. Playable slots are broken for the only reachable configuration."
+              },
+              {
+                "criterion": "upid::pdata carries uint16_t seq and uint32_t sender_ms and rejects out-of-order/duplicate sequence numbers",
+                "passed": true,
+                "evidence": "pdata_v2 is 55 bytes (static_assert) with le16 seq and le32 sender_ms. multi_accept_pdata_sequence uses widen_sequence16 against the shared 32-bit counter, so it rejects duplicates, reordering and wraparound, and keeps the reappear high-water mark. MAX_PPS is 60 and DEFAULT_PPS is 40. The sequence_numbers_reject_duplicates_and_reordering test passes."
+              },
+              {
+                "criterion": "Full mission slug + SHA-256 and the new upid::{change_mission, vote_state, vote_cast, server_notice} packets serialize/deserialize with strict bounds checks",
+                "passed": true,
+                "evidence": "mission_name is ntstring<64> and mission_sha256 is 32 bytes, in game_info, sync and the lite listing. The writer/reader pairs in net_udp_v17.h check slug charset and length, option counts, text length and printable-ASCII text, vote selection range, and trailing bytes. Opcodes 27-30 are wired into build_upid_from_untrusted and into the receive handlers, which only accept host-sourced packets."
+              },
+              {
+                "criterion": "Unit tests verify v17 serialization/deserialization and sequence ordering; D1X, D2X and all tests pass",
+                "passed": true,
+                "evidence": "I re-ran both commands. The build log ends 'build exit 0' with 0 warnings. The check log ends 'check exit 0' with 'No errors detected' for all binaries, including test-net-udp-v17-d1x/d2x. net_udp_v17.cpp has 17 test cases covering all v17 packets, truncation, trailing bytes and sequence ordering."
+              }
+            ],
+            "issues": [
+              {
+                "severity": "major",
+                "file": "similar/main/net_udp.cpp",
+                "description": "Raising MAX_PLAYERS to 9 changes the default host configuration. net_udp_setup_game sets Netgame.max_numplayers = MAX_PLAYERS (about line 4715). The max-players slider is built from max_numplayers - 2 (about line 4816), so it defaults to a 9-player cap in every non-dedicated game, which is all of them since nothing sets dedicated_host. net_udp_send_sync then fails with 'Not enough start positions (set 9 got 8)' for normal levels, because NumNetPlayerPositions is 8 outside coop/dedicated games. If the user lowers the slider by hand, the join and full-game logic (N_players < max_numplayers, line ~2010) can still admit a 9th player with no start. The slider's cf_assert only checks < MAX_PLAYERS. The only checks that now pass are the build and the unit tests, which do not touch max_numplayers.",
+                "required_fix": "Make max_numplayers (default, slider range and join checks) use MAX_PLAYABLE_PLAYERS, plus one only when slot 0 is a dedicated host. Concretely: default to MAX_PLAYABLE_PLAYERS, set the slider range from that limit, and clamp it on join and in net_udp_send_sync. Add a test or assertion covering the cap in the non-dedicated case. Re-run both verification commands."
+              }
+            ],
+            "blocked_reason": null,
+            "error": null
+          }
+        },
+        {
+          "attempt": 2,
+          "started_at": "2026-12-04T23:20:52Z",
+          "finished_at": "2026-12-04T23:23:28Z",
+          "log_dir": "C:\\progs\\dxx-rebirth-dedicated\\orchestrator\\runs\\P1-04\\attempt_2",
+          "implementor": {
+            "runner": "claude",
+            "model": "sonnet",
+            "tier": "smart",
+            "exit_code": 0,
+            "duration_sec": 110.64,
+            "status": "DONE",
+            "summary": "Fixed the reviewer's major finding, that raising MAX_PLAYERS to 9 broke the default non-dedicated host. A normal game now defaults to 8 slots again, and slot 9 exists only when slot 0 is a dedicated host.\n\nChanges:\n- `net_udp_packet.h`: new constexpr `udp_packet::max_netgame_slots(bool dedicated_host)`, returning MAX_PLAYABLE_PLAYERS (+1 with a dedicated host).\n- `multi.h`: new `multi_max_netgame_slots(const netgame_info &)` built on `multi_has_dedicated_host`.\n- `net_udp.cpp`, `net_udp_setup_game`: `Netgame.max_numplayers` defaults to `max_netgame_slots(false)` (8) instead of MAX_PLAYERS (9). The slider range (`max_numplayers - 2`) is derived from it, so it spans 2..8 players.\n- `net_udp.cpp`, `update_max_players_string`: `cf_assert` is now `max_numplayers <= multi_max_netgame_slots(Netgame)`.\n- `net_udp.cpp`, `net_udp_send_sync`: `max_numplayers` is clamped to the allowed slot count before the start-position check, so a non-dedicated game no longer aborts with 'Not enough start positions (set 9 got 8)'.\n- `net_udp.cpp`, join path: the open-slot check uses `min(max_numplayers, multi_max_netgame_slots)`, so a 9th player cannot be admitted without a start position.\n- `net_udp_v17.cpp`: new test `max_netgame_slots_keeps_8_playable_slots` for the 8 and 9 slot caps. net-udp-v17 now has 17 test cases.\n\nBoth required commands pass: the D1X and D2X build and the full `check` run, with 0 compiler warnings or errors in the check output. The new test only covers the cap helper; there was no networked runtime test.\n\nThe final `check` run's tests all report no errors: net-udp-authorization, net-udp-packet and net-udp-v17 for both D1X and D2X.\n\nScons only works here with `C:\\progs\\msys2\\ucrt64\\bin` and `C:\\progs\\msys2\\usr\\bin` first on PATH. `C:\\msys64` is missing physfs.",
+            "files_changed": [
+              "common/main/net_udp_packet.h",
+              "common/main/multi.h",
+              "similar/main/net_udp.cpp",
+              "common/unittest/net_udp_v17.cpp"
+            ],
+            "checks_run": [
+              {
+                "command": "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0",
+                "passed": true,
+                "notes": "D1X and D2X build cleanly, no warnings"
+              },
+              {
+                "command": "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0 register_runtime_test_link_targets=1 check",
+                "passed": true,
+                "notes": "All tests pass for D1X and D2X, including net-udp-authorization, net-udp-packet and net-udp-v17 (17 cases); 0 warnings or errors"
+              }
+            ],
+            "blocked_reason": null,
+            "error": null
+          },
+          "reviewer": {
+            "runner": "claude",
+            "model": "sonnet",
+            "tier": "smart",
+            "exit_code": 0,
+            "duration_sec": 45.29,
+            "verdict": "APPROVE",
+            "summary": "The attempt-1 major finding is fixed: a normal host defaults to 8 slots, slot 9 exists only when slot 0 is a dedicated host, and net_udp_send_sync clamps max_numplayers so it no longer aborts for lack of start positions. I reran both verification commands. The D1X/D2X build exits 0 and the `check` run (with register_runtime_test_link_targets=1) exits 0. The check log shows 'No errors detected' and the logs show 0 compiler warnings. test-net-udp-v17-d1x and -d2x are built and run, covering 17 test cases. The wire layer (net_udp_v17.h) uses a bounds-checked writer/reader, rejects trailing bytes, and validates slugs, text, level numbers, option counts and vote indices. Slot-0 handling is consistent in net_udp, multi, gameseq and kmatrix. Residual limitations are minor: the dedicated_host status is supported in the data paths but nothing in this task sets it yet, and the new tests only exercise serialization and cap helpers, with no networked runtime test.",
+            "acceptance_checks": [
+              {
+                "criterion": "MULTI_PROTO_VERSION bumped to 17; legacy v16 rejected with version_deny",
+                "passed": true,
+                "evidence": "multi.h sets MULTI_PROTO_VERSION{17}. net_udp_check_game_info_request returns version_mismatch via udp_packet::protocol_version_accepted(), which accepts only 17, and that result triggers net_udp_send_version_deny. The pdata_v2 size change also drops v16 position packets. The test protocol_version_is_17_and_older_versions_are_denied passes."
+              },
+              {
+                "criterion": "Virtual slot-0 dedicated_host supported across net_udp, multi, gameseq, kmatrix while keeping 8 playable slots",
+                "passed": true,
+                "evidence": "player_connection_status::dedicated_host and MAX_PLAYERS=9 / MAX_PLAYABLE_PLAYERS=8 are defined. Slot 0 is skipped for spawn sites (gameseq), the kill list and kill goal, bounty targets, team bits and team menus (multi_team_bit), and in the kmatrix row/column counts. Pdata from slot 0 is ignored. The max_numplayers default is 8, capped at 9 only with a dedicated host (max_netgame_slots, multi_max_netgame_slots; welcome_player and send_sync use the cap). The test max_netgame_slots_keeps_8_playable_slots passes. No code path sets dedicated_host yet, so it is untested at runtime."
+              },
+              {
+                "criterion": "pdata carries uint16 seq and uint32 sender_ms (55 bytes), rejects out-of-order/duplicate sequences; MAX_PPS 60 / default 40",
+                "passed": true,
+                "evidence": "pdata_v2_size is static_asserted to 55, and write_pdata_v2/read_pdata_v2 are used by net_udp_send_pdata/process_pdata. multi_accept_pdata_sequence uses widen_sequence16 (serial-number arithmetic) and rejects duplicates and older sequences. multi.h defines MAX_PPS 60 and DEFAULT_PPS 40, and PacketsPerSec defaults to DEFAULT_PPS. The test sequence_numbers_reject_duplicates_and_reordering passes."
+              },
+              {
+                "criterion": "Full mission slug (64) + SHA-256 in game_info/sync; new change_mission/vote_state/vote_cast/server_notice packets with strict bounds",
+                "passed": true,
+                "evidence": "netgame_info and UDP_netgame_info_lite use ntstring<64> mission_name plus mission_sha256[32], and both light and heavy game_info writers and readers handle the hash. net_udp_v17.h defines upid codes 27..30 and write/read functions for all four packets with length-prefix limits, truncation and trailing-byte rejection, enum range checks, and slug/text/level validation. They are wired into net_udp_process_packet with sender-host or master checks."
+              },
+              {
+                "criterion": "Unit tests cover v17 serialization and sequence ordering; D1X, D2X and all tests pass",
+                "passed": true,
+                "evidence": "common/unittest/net_udp_v17.cpp has 17 BOOST_AUTO_TEST_CASEs and is registered for d1x and d2x in SConstruct. I ran the full scons build (BUILD_EXIT=0) and `check` (CHECK_EXIT=0). All Boost tests report 'No errors detected', and the logs show 0 compiler warnings."
+              }
+            ],
+            "issues": [
+              {
+                "severity": "minor",
+                "file": "common/main/net_udp_packet.h",
+                "description": "valid_player_counts accepts capacity up to MAX_PLAYERS (9) regardless of whether slot 0 is a dedicated host, so a client trusts a host-advertised 9-player cap. The sync path does bound it by NumNetPlayerPositions.",
+                "required_fix": "Optional hardening: pass the dedicated-host flag so a non-dedicated game advertising max_numplayers > 8 is rejected at parse time."
+              }
+            ],
+            "blocked_reason": null,
+            "error": null
+          }
+        }
+      ],
+      "total_duration_sec": 991.47
     },
     {
       "id": "P1-05",

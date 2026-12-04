@@ -97,7 +97,22 @@ BOOST_AUTO_TEST_CASE(private_chat_resolves_only_the_intended_players)
 	BOOST_TEST(recipients("Nobody: secret") == 0u);
 	BOOST_TEST(recipients("Blue: team") == 0b10001u);
 	BOOST_TEST(recipients("1: team") == 0b10001u);
-	BOOST_TEST(recipients("public") == 0xffu);
+	BOOST_TEST(recipients("public") == (1u << MAX_PLAYERS) - 1);
+}
+
+BOOST_AUTO_TEST_CASE(team_chat_uses_playable_player_bits_when_a_dedicated_host_holds_slot_0)
+{
+	// Slot 0 is the host.  Team bit 0 belongs to slot 1.
+	const std::array<std::string_view, MAX_PLAYERS> callsigns{{
+		"", "Ace", "Bob", "Cy",
+	}};
+	const std::array<std::string_view, 2> teams{{"Blue", "Red"}};
+	const uint8_t red_players = 0b0001;
+	const auto recipients = [&](const std::string_view text) {
+		return multi_chat_resolve(multi_chat_addressee(text), callsigns, teams, red_players, 1).to_ulong();
+	};
+	BOOST_TEST(recipients("Red: team") == 0b0010u);
+	BOOST_TEST(recipients("Blue: team") == 0b1100u);
 }
 
 BOOST_AUTO_TEST_CASE(fire_checks_sender_weapon_and_upgrades_in_all_wire_forms)

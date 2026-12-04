@@ -36,6 +36,7 @@
 #include "net_udp_packet.h"
 #include "net_udp_rate_limit.h"
 #include "net_udp_rejoin.h"
+#include "net_udp_v17.h"
 #include "multi_authorize.h"
 #include "game.h"
 #include "gauges.h"
@@ -91,46 +92,6 @@ namespace dcx {
 
 namespace {
 
-enum class upid : uint8_t
-{
-	/* upid codes are part of the network ABI, and must be compatible with the
-	 * game running on the peer system.
-	 */
-	version_deny = 1,	// Netgame join or info has been denied due to version difference.
-	game_info_req,	// Requesting all info about a netgame.
-	game_info,	// Packet containing all info about a netgame.
-	game_info_lite_req,	// Requesting lite info about a netgame. Used for discovering games.
-	game_info_lite,	// Packet containing lite netgame info.
-	dump,	// Packet containing why player cannot join this game.
-	addplayer,	// Packet from Host containing info about a new player.
-	request,	// Packet containing request to join the game
-	quit_joining,	// Packet from a player who suddenly quits joining.
-	sync,	// Packet from host containing full netgame info to sync players up.
-	object_data,	// Packet from host containing object buffer.
-	ping,	// Packet from host containing his GameTime and the Ping list. Client returns this time to host as UPID_PONG and adapts the ping list.
-	pong,	// Packet answer from client to UPID_PING. Contains the time the initial ping packet was sent.
-	endlevel_h,	// Packet from Host to all Clients containing connect-states and kills information about everyone in the game.
-	endlevel_c,	// Packet from Client to Host containing connect-state and kills information from this Client.
-	pdata,	// Packet from player containing his movement data.
-	mdata_pnorm,	// Packet containing multi buffer from a player. Priority 0,1 - no ACK needed.
-	mdata_pneedack,	// Packet containing multi buffer from a player. Priority 2 - ACK needed. Also contains pkt_num
-	mdata_ack,	// ACK packet for UPID_MDATA_P1.
-#if DXX_USE_TRACKER
-	/* Tracker upid codes are special.  They must be compatible with the
-	 * tracker, which is a separate program maintained in a different
-	 * repository[1], with its own private copy of these numbers[2].  Changing
-	 * the value of tracker codes will break communications with the tracker
-	 * program.
-	 *
-	 * [1]: https://github.com/Mako88/dxx-tracker/
-	 * [2]: https://github.com/Mako88/dxx-tracker/blob/master/RebirthTracker/RebirthTracker/PacketHandlers/ - see `[Opcode(NN)]` in the *.cs files
-	 */
-	tracker_gameinfo = 24,	// Packet containing info about a game
-	tracker_ack = 25,	// An ACK packet from the tracker
-	tracker_holepunch = 26,	// Hole punching process. Sent from client to tracker to request hole punching from game host and received by host from tracker to initiate hole punching to requesting client
-#endif
-};
-
 template <upid>
 [[deprecated("only explicit specializations can be used")]]
 constexpr std::size_t upid_length
@@ -177,7 +138,7 @@ template <>
 constexpr std::size_t upid_length<upid::pong> = 10;
 
 template <>
-constexpr std::size_t upid_length<upid::pdata> = 3 + quaternionpos::packed_size::value + sizeof(uint32_t);
+constexpr std::size_t upid_length<upid::pdata> = udp_packet::pdata_v2_size;
 
 template <upid id>
 using upid_rspan = std::span<const uint8_t, upid_length<id>>;
@@ -218,7 +179,8 @@ struct UDP_frame_info : prohibit_void_ptr<>
 	ubyte				Player_num;
 	player_connection_status connected;
 	quaternionpos			qpp;
-	uint32_t sequence;
+	uint16_t sequence;
+	uint32_t sender_ms;
 };
 
 enum class join_netgame_status_code : uint8_t
@@ -233,6 +195,8 @@ struct net_udp_select_teams_menu_items
 {
 	static constexpr std::integral_constant<std::size_t, 0> idx_label_blue_team{};
 	unsigned team_vector;
+	/* 1 if a dedicated host holds slot 0, which has no team */
+	const unsigned slot_offset;
 	unsigned idx_label_red_team;
 	unsigned idx_item_accept;
 	const color_palette_index blue_team_color;
@@ -255,6 +219,7 @@ struct net_udp_select_teams_menu : net_udp_select_teams_menu_items, newmenu
 };
 
 net_udp_select_teams_menu_items::net_udp_select_teams_menu_items(const unsigned num_players) :
+	slot_offset(multi_team_slot_offset(multi_has_dedicated_host(Netgame))),
 	blue_team_color(BM_XRGB(player_rgb[player_ship_color::blue].r, player_rgb[player_ship_color::blue].g, player_rgb[player_ship_color::blue].b)),
 	red_team_color(BM_XRGB(player_rgb[player_ship_color::red].r, player_rgb[player_ship_color::red].g, player_rgb[player_ship_color::red].b))
 {
@@ -273,9 +238,10 @@ net_udp_select_teams_menu_items::net_udp_select_teams_menu_items(const unsigned 
 	set_team_name(team_names[team_number::blue], TXT_BLUE);
 	set_team_name(team_names[team_number::red], TXT_RED);
 	/* Round blue team up.  Round red team down. */
-	const unsigned num_blue_players = (num_players + 1) >> 1;
+	const unsigned num_playable_players = num_players - slot_offset;
+	const unsigned num_blue_players = (num_playable_players + 1) >> 1;
 	// Put first half of players on team A
-	team_vector = ((1 << num_players) - 1) & ~((1 << num_blue_players) - 1);
+	team_vector = ((1 << num_playable_players) - 1) & ~((1 << num_blue_players) - 1);
 	/* Blue team label is always in the same position.  Red team label
 	 * varies based on how many players are on the blue team, so the red
 	 * team label is set by setup_team_sensitive_entries.
@@ -295,7 +261,8 @@ unsigned net_udp_select_teams_menu_items::setup_team_sensitive_entries(const uns
 	unsigned ir = blue_team_first_player;
 	for (auto &&[i, ngp] : enumerate(partial_range(Netgame.players, num_players)))
 	{
-		if (tv & (1 << i))
+		/* The dedicated host has no team, so it is not listed. */
+		if (i < slot_offset || (tv & (1 << (i - slot_offset))))
 			continue;
 		nm_set_item_menu(*mi, ngp.callsign);
 		mi->value = i;
@@ -308,7 +275,7 @@ unsigned net_udp_select_teams_menu_items::setup_team_sensitive_entries(const uns
 	++ ir;
 	for (auto &&[i, ngp] : enumerate(partial_range(Netgame.players, num_players)))
 	{
-		if (!(tv & (1 << i)))
+		if (i < slot_offset || !(tv & (1 << (i - slot_offset))))
 			continue;
 		nm_set_item_menu(*mi, ngp.callsign);
 		mi->value = i;
@@ -336,7 +303,7 @@ window_event_result net_udp_select_teams_menu::event_handler(const d_event &even
 					 * reuse the `handled` exit path.
 					 */
 					return window_event_result::handled;
-				const auto player_team_mask = 1 << m[citem].value;
+				const auto player_team_mask = 1 << (m[citem].value - slot_offset);
 				enum class prior_team_color : unsigned
 				{
 					blue,
@@ -393,9 +360,9 @@ window_event_result net_udp_select_teams_menu::event_handler(const d_event &even
 				/* Non-developers probably do not care about the player
 				 * index, so hide this from them.
 				 */
-				const auto draw_player_number = [&canv = this->w_canv, &game_font = *GAME_FONT, team_vector = this->team_vector, blue_team_color = this->blue_team_color, red_team_color = this->red_team_color](const newmenu_item &mi) {
+				const auto draw_player_number = [&canv = this->w_canv, &game_font = *GAME_FONT, team_vector = this->team_vector, slot_offset = this->slot_offset, blue_team_color = this->blue_team_color, red_team_color = this->red_team_color](const newmenu_item &mi) {
 					const unsigned height = mi.h - 8;
-					gr_set_fontcolor(canv, (1 << mi.value) & team_vector ? red_team_color : blue_team_color, TRANSPARENCY_COLOR);
+					gr_set_fontcolor(canv, (1 << (mi.value - slot_offset)) & team_vector ? red_team_color : blue_team_color, TRANSPARENCY_COLOR);
 					gr_uprintf(canv, game_font, mi.x - 12 - height, mi.y, "%d", 1 + mi.value);
 				};
 				for (auto &mi : partial_range(m, idx_label_blue_team + 1, idx_label_red_team))
@@ -928,7 +895,7 @@ static game_info_request_result net_udp_check_game_info_request(const upid_rspan
 static game_info_request_result net_udp_check_game_info_request(const upid_rspan<upid::game_info_req> data, std::integral_constant<upid, upid::game_info_req>)
 {
 	{
-		if (const auto sender_proto_version{GET_INTEL_SHORT(&data[11])}; sender_proto_version != MULTI_PROTO_VERSION)
+		if (const auto sender_proto_version{GET_INTEL_SHORT(&data[11])}; !udp_packet::protocol_version_accepted(sender_proto_version))
 			return game_info_request_result::version_mismatch;
 	}
 	return net_udp_check_game_info_request(data.template first<upid_length<upid::game_info_lite_req>>(), std::integral_constant<upid, upid::game_info_lite_req>());
@@ -982,6 +949,10 @@ static std::optional<upid> build_upid_from_untrusted(const uint8_t cmd)
 		case static_cast<uint8_t>(upid::mdata_pnorm):
 		case static_cast<uint8_t>(upid::mdata_pneedack):
 		case static_cast<uint8_t>(upid::mdata_ack):
+		case static_cast<uint8_t>(upid::change_mission):
+		case static_cast<uint8_t>(upid::vote_state):
+		case static_cast<uint8_t>(upid::vote_cast):
+		case static_cast<uint8_t>(upid::server_notice):
 #if DXX_USE_TRACKER
 		case static_cast<uint8_t>(upid::tracker_gameinfo):
 		case static_cast<uint8_t>(upid::tracker_ack):
@@ -2036,7 +2007,7 @@ static void net_udp_welcome_player(const UDP_sequence_request_packet &their, con
 			multi::udp::dispatch->kick_player(udp_addr, kick_player_reason::closed);
 			return;
 		}
-		if (N_players < Netgame.max_numplayers)
+		if (N_players < std::min<unsigned>(Netgame.max_numplayers, multi_max_netgame_slots(Netgame)))
 		{
 			// Add player in an open slot, game not full yet
 
@@ -2979,6 +2950,8 @@ static std::span<const uint8_t> net_udp_prepare_light_game_info(const d_level_un
 	len += copy_from_ntstring(buf, len, Netgame.game_name);
 	len += copy_from_ntstring(buf, len, Netgame.mission_title);
 	len += copy_from_ntstring(buf, len, Netgame.mission_name);
+	std::ranges::copy(Netgame.mission_sha256, buf.subspan(len, MISSION_HASH_SIZE).begin());
+	len += MISSION_HASH_SIZE;
 	return buf.first(len);
 }
 
@@ -3092,6 +3065,8 @@ static std::span<const uint8_t> net_udp_prepare_heavy_game_info(const d_level_un
 	len += copy_from_ntstring(buf, len, Netgame.game_name);
 	len += copy_from_ntstring(buf, len, Netgame.mission_title);
 	len += copy_from_ntstring(buf, len, Netgame.mission_name);
+	std::ranges::copy(Netgame.mission_sha256, buf.subspan(len, MISSION_HASH_SIZE).begin());
+	len += MISSION_HASH_SIZE;
 	return buf.first(len);
 }
 
@@ -3205,6 +3180,7 @@ static void net_udp_process_game_info_light(const std::span<const uint8_t> buf, 
 	input.text(recv_game.game_name);
 	input.text(recv_game.mission_title);
 	input.text(recv_game.mission_name);
+	recv_game.mission_sha256 = udp_packet::read_mission_hash(input);
 	if (!input.done())
 		return;
 
@@ -3267,11 +3243,13 @@ static bool net_udp_process_game_info_heavy(const std::span<const uint8_t> data,
 	game.protocol.udp.program_iver[1] = input.le16<int16_t>();
 	game.protocol.udp.program_iver[2] = input.le16<int16_t>();
 	game.protocol.udp.your_index = input.u8();
-	range_for (auto &i, game.players)
+	for (const auto &&[slot, i] : enumerate(game.players))
 	{
 		i.callsign = udp_packet::read_callsign(input.take(CALLSIGN_LEN + 1), true);
 		const auto connected = input.u8();
-		if (connected > underlying_value(player_connection_status::end_menu))
+		/* Only slot 0 can be the virtual host of a dedicated game. */
+		const auto last_valid = slot == 0 ? player_connection_status::dedicated_host : player_connection_status::end_menu;
+		if (connected > underlying_value(last_valid))
 			return false;
 		i.connected = player_connection_status{connected};
 		i.rank = build_rank_from_untrusted(input.u8());
@@ -3382,6 +3360,7 @@ static bool net_udp_process_game_info_heavy(const std::span<const uint8_t> data,
 	input.text(game.game_name);
 	input.text(game.mission_title);
 	input.text(game.mission_name);
+	game.mission_sha256 = udp_packet::read_mission_hash(input);
 
 	if (!input.done())
 		return false;
@@ -3502,6 +3481,127 @@ static void net_udp_process_request(const UDP_sequence_request_packet &their, co
 namespace dsx {
 namespace {
 
+/* The most recent announcements from the host, for the map vote and mission
+ * change code to consume.
+ */
+std::optional<udp_packet::change_mission_packet> UDP_pending_mission;
+std::optional<udp_packet::vote_state_packet> UDP_vote_state;
+/* On the host, the option chosen by each player. */
+per_player_array<uint8_t> UDP_vote_choice = []{
+	per_player_array<uint8_t> choices;
+	choices.fill(udp_packet::vote_no_selection);
+	return choices;
+}();
+
+static bool net_udp_sender_is_host(const _sockaddr &sender_addr)
+{
+	return !multi_i_am_master() && Netgame.players[0].protocol.udp.addr == sender_addr;
+}
+
+static void net_udp_process_change_mission(const std::span<const uint8_t> buf, const _sockaddr &sender_addr)
+{
+	if (!net_udp_sender_is_host(sender_addr))
+		return;
+	auto packet = udp_packet::read_change_mission(buf);
+	if (!packet)
+		return;
+	con_printf(CON_NORMAL, "Host selected mission \"%s\" level %i", packet->mission_slug.c_str(), packet->levelnum);
+	UDP_pending_mission = std::move(packet);
+}
+
+static void net_udp_process_vote_state(const std::span<const uint8_t> buf, const _sockaddr &sender_addr)
+{
+	if (!net_udp_sender_is_host(sender_addr))
+		return;
+	if (auto packet = udp_packet::read_vote_state(buf))
+		UDP_vote_state = std::move(packet);
+}
+
+static void net_udp_process_vote_cast(const std::span<const uint8_t> buf, const _sockaddr &sender_addr)
+{
+	if (!multi_i_am_master())
+		return;
+	const auto option_index = udp_packet::read_vote_cast(buf);
+	if (!option_index || !UDP_vote_state || UDP_vote_state->phase != udp_packet::vote_phase::voting || *option_index >= UDP_vote_state->options.size())
+		return;
+	for (unsigned i = 1; i < std::min(N_players, MAX_PLAYERS); ++i)
+		if (Netgame.players[i].protocol.udp.addr == sender_addr)
+		{
+			if (vcplayerptr(i)->connected != player_connection_status::disconnected)
+				UDP_vote_choice[i] = *option_index;
+			return;
+		}
+}
+
+static void net_udp_process_server_notice(const std::span<const uint8_t> buf, const _sockaddr &sender_addr)
+{
+	if (!net_udp_sender_is_host(sender_addr))
+		return;
+	const auto packet = udp_packet::read_server_notice(buf);
+	if (!packet)
+		return;
+	if (packet->severity != udp_packet::notice_severity::info)
+		con_printf(CON_URGENT, "Server: %s", packet->text.c_str());
+	HUD_init_message(HM_MULTI, "%s", packet->text.c_str());
+}
+
+static void net_udp_send_to_players(const std::span<const uint8_t> buf)
+{
+	for (unsigned i = 1; i < MAX_PLAYERS; ++i)
+		if (const auto connected = vcplayerptr(i)->connected; connected != player_connection_status::disconnected && connected != player_connection_status::dedicated_host)
+			dxx_sendto(UDP_Socket[0], buf, 0, Netgame.players[i].protocol.udp.addr);
+}
+
+}
+
+void net_udp_send_change_mission(const udp_packet::change_mission_packet &packet)
+{
+	if (!multi_i_am_master() || !UDP_Socket[0])
+		return;
+	std::array<uint8_t, udp_packet::change_mission_max_size> buf;
+	if (const auto length = udp_packet::write_change_mission(buf, packet))
+		net_udp_send_to_players(std::span{buf}.first(*length));
+}
+
+void net_udp_send_vote_state(const udp_packet::vote_state_packet &packet)
+{
+	if (!multi_i_am_master() || !UDP_Socket[0])
+		return;
+	UDP_vote_state = packet;
+	std::array<uint8_t, udp_packet::vote_state_max_size> buf;
+	for (unsigned i = 1; i < MAX_PLAYERS; ++i)
+	{
+		const auto connected = vcplayerptr(i)->connected;
+		if (connected == player_connection_status::disconnected || connected == player_connection_status::dedicated_host)
+			continue;
+		/* Each player is told which option they chose. */
+		auto personal = packet;
+		personal.my_vote = UDP_vote_choice[i] < personal.options.size() ? UDP_vote_choice[i] : udp_packet::vote_no_selection;
+		if (const auto length = udp_packet::write_vote_state(buf, personal))
+			dxx_sendto(UDP_Socket[0], std::span{buf}.first(*length), 0, Netgame.players[i].protocol.udp.addr);
+	}
+}
+
+void net_udp_send_vote_cast(const uint8_t option_index)
+{
+	if (multi_i_am_master() || !UDP_Socket[0])
+		return;
+	std::array<uint8_t, udp_packet::vote_cast_size> buf;
+	if (udp_packet::write_vote_cast(buf, option_index))
+		dxx_sendto(UDP_Socket[0], buf, 0, Netgame.players[0].protocol.udp.addr);
+}
+
+void net_udp_send_server_notice(const udp_packet::server_notice_packet &packet)
+{
+	if (!multi_i_am_master() || !UDP_Socket[0])
+		return;
+	std::array<uint8_t, udp_packet::server_notice_max_size> buf;
+	if (const auto length = udp_packet::write_server_notice(buf, packet))
+		net_udp_send_to_players(std::span{buf}.first(*length));
+}
+
+namespace {
+
 static void net_udp_process_packet(const d_level_shared_robot_info_state &LevelSharedRobotInfoState, const std::span<uint8_t> buf, const _sockaddr &sender_addr)
 {
 	if (buf.empty())
@@ -3532,7 +3632,7 @@ static void net_udp_process_packet(const d_level_shared_robot_info_state &LevelS
 				break;
 			if (!net_udp_allow_request(sender_addr, udp_packet::request_kind::full_info))
 				break;
-			switch (net_udp_check_game_info_request(*s, std::integral_constant<upid, upid::game_info_req>()))
+			switch (::dcx::net_udp_check_game_info_request(*s, std::integral_constant<upid, upid::game_info_req>()))
 			{
 				case game_info_request_result::accept:
 					net_udp_send_game_info(sender_addr, &sender_addr, upid::game_info);
@@ -3562,7 +3662,7 @@ static void net_udp_process_packet(const d_level_shared_robot_info_state &LevelS
 				break;
 			if (!net_udp_allow_request(sender_addr, udp_packet::request_kind::lite_info))
 				break;
-			switch (net_udp_check_game_info_request(*s, std::integral_constant<upid, upid::game_info_lite_req>()))
+			switch (::dcx::net_udp_check_game_info_request(*s, std::integral_constant<upid, upid::game_info_lite_req>()))
 			{
 				case game_info_request_result::accept:
 					net_udp_send_game_info(sender_addr, &sender_addr, upid::game_info_lite);
@@ -3682,6 +3782,18 @@ static void net_udp_process_packet(const d_level_shared_robot_info_state &LevelS
 		case upid::mdata_ack:
 			net_udp_noloss_got_ack(buf, sender_addr);
 			break;
+		case upid::change_mission:
+			net_udp_process_change_mission(buf, sender_addr);
+			break;
+		case upid::vote_state:
+			net_udp_process_vote_state(buf, sender_addr);
+			break;
+		case upid::vote_cast:
+			net_udp_process_vote_cast(buf, sender_addr);
+			break;
+		case upid::server_notice:
+			net_udp_process_server_notice(buf, sender_addr);
+			break;
 #if DXX_USE_TRACKER
 		case upid::tracker_gameinfo:
 			udp_tracker_process_game(buf, sender_addr);
@@ -3752,7 +3864,7 @@ void net_udp_read_endlevel_packet(const std::span<const uint8_t> data, const _so
 		if (Netgame.players[0].protocol.udp.addr != sender_addr)
 			return;
 		for (unsigned i = 0; i < std::min(N_players, MAX_PLAYERS); ++i)
-			if (data[2 + i * 5] > underlying_value(player_connection_status::end_menu))
+			if (data[2 + i * 5] > underlying_value(i == 0 ? player_connection_status::dedicated_host : player_connection_status::end_menu))
 				return;
 
 		len++;
@@ -4451,7 +4563,7 @@ struct param_opt
 	void update_max_players_string()
 	{
 		const unsigned max_numplayers = Netgame.max_numplayers;
-		cf_assert(max_numplayers < MAX_PLAYERS);
+		cf_assert(max_numplayers <= multi_max_netgame_slots(Netgame));
 		snprintf(srmaxnet, sizeof(srmaxnet), "Maximum players: %u", max_numplayers);
 	}
 };
@@ -4600,7 +4712,8 @@ window_event_result net_udp_setup_game(const d_select_event &)
 				i.callsign = {};
 	}
 
-	Netgame.max_numplayers = MAX_PLAYERS;
+	/* Slot 0 is the local host, who plays, so only the playable slots exist. */
+	Netgame.max_numplayers = udp_packet::max_netgame_slots(false);
 	Netgame.KillGoal=0;
 	Netgame.PlayTimeAllowed = {};
 #if DXX_BUILD_DESCENT == 1
@@ -4634,6 +4747,10 @@ window_event_result net_udp_setup_game(const d_select_event &)
 #endif
 
 	Netgame.mission_name.copy_if(&*Current_mission->filename, Netgame.mission_name.size());
+	/* The hash is computed when a mission is offered for download.  Until then,
+	 * the all-zero value tells clients that no hash is available.
+	 */
+	Netgame.mission_sha256 = {};
 	Netgame.mission_title = Current_mission->mission_name;
 
 	Netgame.levelnum = 1;
@@ -4875,6 +4992,8 @@ namespace {
 static int net_udp_send_sync(void)
 {
 	const auto supported_start_positions_on_level{NumNetPlayerPositions};
+	// Without a dedicated host in slot 0, every slot needs a start position
+	Netgame.max_numplayers = std::min<unsigned>(Netgame.max_numplayers, multi_max_netgame_slots(Netgame));
 	// Check if there are enough starting positions
 	if (supported_start_positions_on_level < Netgame.max_numplayers)
 	{
@@ -4896,7 +5015,7 @@ static int net_udp_send_sync(void)
 	// Randomize their starting locations...
 	d_srand(static_cast<fix>(timer_query()));
 	for (auto &plr : partial_range(Players, supported_start_positions_on_level))
-		if (auto &connected = plr.connected; connected != player_connection_status::disconnected)
+		if (auto &connected = plr.connected; player_connection_is_participant(connected))
 			connected = player_connection_status::playing; // Get rid of endlevel connect statuses
 	Netgame.locations = {};
 	auto &&locations = partial_range(Netgame.locations, supported_start_positions_on_level);
@@ -6106,33 +6225,25 @@ void net_udp_send_pdata()
 	auto &Objects = LevelUniqueObjectState.Objects;
 	auto &vmobjptr = Objects.vmptr;
 	std::array<uint8_t, upid_length<upid::pdata>> buf;
-	std::size_t len{0};
 
 	if (!(Game_mode&GM_NETWORK) || !UDP_Socket[0])
 		return;
 	auto &plr = get_local_player();
+	/* A dedicated host has connected == dedicated_host, so it never sends a
+	 * position of its own.
+	 */
 	if (plr.connected != player_connection_status::playing)
 		return;
 	if (!(Network_status == network_state::playing || Network_status == network_state::endlevel))
 		return;
 
-	buf[len] = underlying_value(upid::pdata);									len++;
-	buf[len] = Player_num;									len++;
-	buf[len] = underlying_value(plr.connected);						len++;
-
-	const auto qpp{build_quaternionpos(vmobjptr(plr.objnum))};
-	PUT_INTEL_SHORT(&buf[len], qpp.orient.w);							len += 2;
-	PUT_INTEL_SHORT(&buf[len], qpp.orient.x);							len += 2;
-	PUT_INTEL_SHORT(&buf[len], qpp.orient.y);							len += 2;
-	PUT_INTEL_SHORT(&buf[len], qpp.orient.z);							len += 2;
-	multi_put_vector(&buf[len], qpp.pos);
-	len += 12;
-	PUT_INTEL_SEGNUM(&buf[len], qpp.segment);						len += 2;
-	multi_put_vector(&buf[len], qpp.vel);
-	len += 12;
-	multi_put_vector(&buf[len], qpp.rotvel);
-	len += 12;
-	PUT_INTEL_INT(&buf[len], multi_next_position_sequence());
+	udp_packet::write_pdata_v2(buf, udp_packet::pdata_v2{
+		.player = static_cast<uint8_t>(Player_num),
+		.status = plr.connected,
+		.qpp = build_quaternionpos(vmobjptr(plr.objnum)),
+		.seq = static_cast<uint16_t>(multi_next_position_sequence()),
+		.sender_ms = static_cast<uint32_t>((timer_query() * 1000) / F1_0),
+	});
 
 	if (multi_i_am_master())
 	{
@@ -6148,44 +6259,34 @@ void net_udp_send_pdata()
 
 void net_udp_process_pdata(const upid_rspan<upid::pdata> data, const _sockaddr &sender_addr)
 {
-	UDP_frame_info pd;
-	std::size_t len{0};
-
 	if (!(+(Game_mode & GM_NETWORK) && (Network_status == network_state::playing || Network_status == network_state::endlevel)))
 		return;
 
-	len++;
-
-	pd = {};
-	const playernum_t playernum = data[len];
+	const auto packet = udp_packet::read_pdata_v2(data);
+	if (!packet)
+		return;
+	const playernum_t playernum = packet->player;
 	if (!udp_packet::valid_player(playernum, N_players) || playernum == Player_num)
+		return;
+	/* The virtual host in slot 0 of a dedicated game has no ship. */
+	if (vcplayerptr(playernum)->connected == player_connection_status::dedicated_host)
 		return;
 	if (sender_addr != Netgame.players[multi_i_am_master() ? playernum : 0].protocol.udp.addr)
 		return;
-	if (data[2] != underlying_value(player_connection_status::playing))
+	if (packet->status != player_connection_status::playing)
 		return;
 
-	pd.Player_num = playernum;								len++;
-	pd.connected = player_connection_status{data[len]};								len++;
-	pd.qpp.orient.w = GET_INTEL_SHORT(&data[len]);					len += 2;
-	pd.qpp.orient.x = GET_INTEL_SHORT(&data[len]);					len += 2;
-	pd.qpp.orient.y = GET_INTEL_SHORT(&data[len]);					len += 2;
-	pd.qpp.orient.z = GET_INTEL_SHORT(&data[len]);					len += 2;
-	pd.qpp.pos = multi_get_vector(data.subspan<3 + 8, 12>());
-	len += 12;
-	const auto segment = GET_INTEL_SHORT(&data[len]);
+	UDP_frame_info pd{};
+	pd.Player_num = playernum;
+	pd.connected = packet->status;
+	pd.qpp = packet->qpp;
+	const auto segment = static_cast<uint16_t>(packet->qpp.segment);
 	if (const auto s = vmsegidx_t::check_nothrow_index(segment); s && segment < Segments.get_count())
-	{
-		len += 2;
 		pd.qpp.segment = *s;
-	}
 	else
 		return;
-	pd.qpp.vel = multi_get_vector(data.subspan<3 + 8 + 12 + 2, 12>());
-	len += 12;
-	pd.qpp.rotvel = multi_get_vector(data.subspan<3 + 8 + 12 + 2 + 12, 12>());
-	len += 12;
-	pd.sequence = GET_INTEL_INT(&data[len]);
+	pd.sequence = packet->seq;
+	pd.sender_ms = packet->sender_ms;
 
 	if (multi_i_am_master()) // I am host - must relay this packet to others!
 	{
@@ -6253,7 +6354,7 @@ void net_udp_read_pdata_packet(UDP_frame_info *pd)
 	// do not read the packet unless the level is loaded.
 	if (vcplayerptr(Player_num)->connected == player_connection_status::disconnected || vcplayerptr(Player_num)->connected == player_connection_status::waiting)
                 return;
-	if (!multi_accept_position(TheirPlayernum, pd->sequence, ship_position_update::regular))
+	if (!multi_accept_pdata_sequence(TheirPlayernum, pd->sequence))
 		return;
 	//------------ Read the player's ship's object info ----------------------
 	extract_quaternionpos(Objects.vmptr, vmsegptr, TheirObj, pd->qpp);
@@ -6437,9 +6538,9 @@ void net_udp_do_refuse_stuff(const UDP_sequence_request_packet &their, const str
 				Assert (RefuseTeam==1 || RefuseTeam==2);        
 			
 				if (RefuseTeam==1)      
-					Netgame.team_vector &=(~(1<<new_player_num));
+					Netgame.team_vector &=(~multi_team_bit(new_player_num, multi_has_dedicated_host(Netgame)));
 				else
-					Netgame.team_vector |=(1<<new_player_num);
+					Netgame.team_vector |=multi_team_bit(new_player_num, multi_has_dedicated_host(Netgame));
 				net_udp_welcome_player(their, peer_addr);
 				net_udp_send_netgame_update();
 			}

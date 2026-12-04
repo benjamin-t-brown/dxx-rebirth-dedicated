@@ -43,6 +43,7 @@ COPYRIGHT 1993-1999 PARALLAX SOFTWARE CORPORATION.  ALL RIGHTS RESERVED.
 #include "multi.h"
 #include "multi_authorize.h"
 #include "multiinternal.h"
+#include "net_udp_v17.h"
 #include "object.h"
 #include "player.h"
 #include "laser.h"
@@ -260,9 +261,14 @@ void multi_put_vector(uint8_t *const buf, const vms_vector &v)
 	PUT_INTEL_INT(&buf[8], lv.z);
 }
 
-team_number multi_get_team_from_player(uint8_t team_vector, const playernum_t pnum)
+team_number multi_get_team_from_player(const uint8_t team_vector, const playernum_t pnum, const bool dedicated_host)
 {
-	if (team_vector & (1 << pnum))
+	/* The dedicated host has no team.  Treat it as blue, like any player whose
+	 * bit is clear.
+	 */
+	if (pnum < multi_team_slot_offset(dedicated_host))
+		return team_number::blue;
+	if (team_vector & multi_team_bit(pnum, dedicated_host))
 		return team_number::red;
 	else
 		return team_number::blue;
@@ -539,7 +545,7 @@ void update_bounty_target()
 	const auto b = candidates.begin();
 	auto iter = b;
 	for (auto &&[idx, plr] : enumerate(Players))
-		if (plr.connected != player_connection_status::disconnected)
+		if (player_connection_is_participant(plr.connected))
 			*iter++ = {idx, plr.callsign};
 	const auto n = std::distance(b, iter);
 	if (!n)
@@ -706,7 +712,8 @@ int multi_get_kill_list(playernum_array_t &plist)
 
 	range_for (const auto i, partial_const_range(sorted_kills, N_players))
 		//if (Players[sorted_kills[i]].connected)
-		plist[n++] = i;
+		if (vcplayerptr(i)->connected != player_connection_status::dedicated_host)
+			plist[n++] = i;
 
 	if (n == 0)
 		Int3(); // SEE ROB OR MATT
@@ -1363,7 +1370,7 @@ static void multi_send_message_end(const d_robot_info_array &Robot_info, fvmobjp
 			}
 
 			for (unsigned i = 0; i < N_players; ++i)
-				if (vcplayerptr(i)->connected != player_connection_status::disconnected && !d_strnicmp(static_cast<const char *>(vcplayerptr(i)->callsign), &Network_message[name_index], nlen - name_index))
+				if (player_connection_is_participant(vcplayerptr(i)->connected) && !d_strnicmp(static_cast<const char *>(vcplayerptr(i)->callsign), &Network_message[name_index], nlen - name_index))
 				{
 #if DXX_BUILD_DESCENT == 2
 					if (game_mode_capture_flag(Game_mode) && +(vmobjptr(vcplayerptr(i)->objnum)->ctype.player_info.powerup_flags & player_flag::has_team_flag))
@@ -1372,10 +1379,8 @@ static void multi_send_message_end(const d_robot_info_array &Robot_info, fvmobjp
 						return;
 					}
 #endif
-					if (Netgame.team_vector & (1<<i))
-						Netgame.team_vector&=(~(1<<i));
-					else
-						Netgame.team_vector|=(1<<i);
+					const auto team_bit = multi_team_bit(i, multi_has_dedicated_host(Netgame));
+					Netgame.team_vector ^= team_bit;
 
 					range_for (auto &t, partial_const_range(Players, N_players))
 						if (t.connected != player_connection_status::disconnected)
@@ -1670,7 +1675,7 @@ std::bitset<MAX_PLAYERS> multi_chat_recipients(const std::string_view addressee,
 			static_cast<const char *>(Netgame.team_name[team_number::blue]),
 			static_cast<const char *>(Netgame.team_name[team_number::red]),
 		}};
-	return multi_chat_resolve(addressee, callsigns, teams, Netgame.team_vector);
+	return multi_chat_resolve(addressee, callsigns, teams, Netgame.team_vector, multi_team_slot_offset(multi_has_dedicated_host(Netgame)));
 }
 
 namespace {
@@ -1721,6 +1726,21 @@ bool multi_accept_position(const playernum_t pnum, const uint32_t sequence, cons
 
 	if (newer)
 		received.latest = sequence;
+	return true;
+}
+
+bool multi_accept_pdata_sequence(const playernum_t pnum, const uint16_t sequence)
+{
+	auto &received = received_position_sequences[pnum];
+	if (!received.latest)
+	{
+		received.latest = sequence;
+		return true;
+	}
+	const auto widened = udp_packet::widen_sequence16(*received.latest, sequence);
+	if (!widened)
+		return false;
+	received.latest = *widened;
 	return true;
 }
 
@@ -2493,7 +2513,7 @@ static void multi_reset_object_texture(object_base &objp)
 	const auto player_id = get_player_id(objp);
 	const auto id{+(Game_mode & GM_TEAM)
 		? static_cast<unsigned>(multi_get_team_from_player(Netgame, player_id))
-		: player_id
+		: multi_ship_appearance(player_id)
 	};
 	auto &pobj_info = objp.rtype.pobj_info;
 	pobj_info.alt_textures = id;
@@ -4113,6 +4133,8 @@ void multi_check_for_killgoal_winner(const d_robot_info_array &Robot_info)
 	int highest_kill_goal_count{0};
 	range_for (auto &i, partial_const_range(Players, N_players))
 	{
+		if (i.connected == player_connection_status::dedicated_host)
+			continue;
 		auto &obj = *vcobjptr(i.objnum);
 		auto &player_info = obj.ctype.player_info;
 		const auto KillGoalCount = player_info.KillGoalCount;
@@ -4872,7 +4894,7 @@ void multi_new_bounty_target(playernum_t pnum, const char *const callsign)
 	/* Set the target */
 	Bounty_target = pnum;
 	/* Send a message */
-	const auto ship_color{static_cast<player_ship_color>(pnum)};
+	const auto ship_color{get_player_color(pnum)};
 	HUD_init_message(HM_MULTI, "%c%c%s is the new target!", CC_COLOR, BM_XRGB(player_rgb[ship_color].r, player_rgb[ship_color].g, player_rgb[ship_color].b), callsign);
 }
 

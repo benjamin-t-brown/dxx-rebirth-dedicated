@@ -587,11 +587,11 @@ static void write_player_text(fvcobjptridx &vcobjptridx, PHYSFS_File *my_file)
 	}
 
 #if DXX_BUILD_DESCENT == 2
-	if (num_players != MAX_PLAYERS)
-		err_printf(my_file, "Error: %i player objects.  %i are required.", num_players, MAX_PLAYERS);
+	if (num_players != MAX_PLAYABLE_PLAYERS)
+		err_printf(my_file, "Error: %i player objects.  %i are required.", num_players, MAX_PLAYABLE_PLAYERS);
 #endif
 	if (std::cmp_greater(num_players, MAX_MULTI_PLAYERS))
-		err_printf(my_file, "Error: %i player objects.  %i are required.", num_players, MAX_PLAYERS);
+		err_printf(my_file, "Error: %i player objects.  %i are required.", num_players, MAX_PLAYABLE_PLAYERS);
 }
 
 // ----------------------------------------------------------------------------

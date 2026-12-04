@@ -154,7 +154,8 @@ std::bitset<Count> multi_chat_name_matches(const std::string_view addressee, con
 
 inline std::bitset<MAX_PLAYERS> multi_chat_resolve(const std::string_view addressee,
 	const std::array<std::string_view, MAX_PLAYERS> &callsigns,
-	const std::optional<std::array<std::string_view, 2>> &teams, const uint8_t team_vector)
+	const std::optional<std::array<std::string_view, 2>> &teams, const uint8_t team_vector,
+	const unsigned slot_offset = 0)
 {
 	std::bitset<MAX_PLAYERS> recipients;
 	if (addressee.empty())
@@ -168,7 +169,7 @@ inline std::bitset<MAX_PLAYERS> multi_chat_resolve(const std::string_view addres
 		{
 			if (team.count() == 1)
 				for (unsigned i = 0; i < MAX_PLAYERS; ++i)
-					recipients[i] = !callsigns[i].empty() && team[(team_vector >> i) & 1];
+					recipients[i] = !callsigns[i].empty() && i >= slot_offset && team[(team_vector >> (i - slot_offset)) & 1];
 			return recipients;
 		}
 	}

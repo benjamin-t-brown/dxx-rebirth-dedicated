@@ -22,7 +22,7 @@ COPYRIGHT 1993-1999 PARALLAX SOFTWARE CORPORATION.  ALL RIGHTS RESERVED.
 #include <physfs.h>
 #include "fwd-object.h"
 
-#define MAX_MULTI_PLAYERS MAX_PLAYERS+3
+#define MAX_MULTI_PLAYERS MAX_PLAYABLE_PLAYERS+3
 #define MULTI_PNUM_UNDEF 0xcc
 
 // Initial player stat values
@@ -72,7 +72,16 @@ struct player_ship;
 
 struct player;
 using playernum_t = uint32_t;
-constexpr unsigned MAX_PLAYERS = 8;
+/* Number of players that can take part in a game.  Level files, savegames,
+ * demos, and ship textures are all defined in terms of this count.
+ */
+constexpr unsigned MAX_PLAYABLE_PLAYERS = 8;
+/* Number of player slots.  Slot 0 is normally the host.  A dedicated host
+ * (player_connection_status::dedicated_host) occupies slot 0 without playing,
+ * so all MAX_PLAYABLE_PLAYERS playable players use slots 1 through
+ * MAX_PLAYABLE_PLAYERS.
+ */
+constexpr unsigned MAX_PLAYERS = MAX_PLAYABLE_PLAYERS + 1;
 template <typename T>
 	using per_player_array = std::array<T, MAX_PLAYERS>;
 using playernum_array_t = per_player_array<playernum_t>;

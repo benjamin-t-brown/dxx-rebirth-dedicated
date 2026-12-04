@@ -3515,7 +3515,7 @@ window_event_result newdemo_goto_end(int to_rewrite)
 		if (+(Newdemo_game_mode & GM_MULTI)) {
 			PHYSFSX_fseek(infile, -10, SEEK_END);
 			nd_read_byte(&cloaked);
-			for (playernum_t i = 0; i < MAX_PLAYERS; i++)
+			for (playernum_t i = 0; i < MAX_PLAYABLE_PLAYERS; i++)
 			{
 				const auto &&objp = vmobjptr(vcplayerptr(i)->objnum);
 				auto &player_info = objp->ctype.player_info;
@@ -3545,7 +3545,7 @@ window_event_result newdemo_goto_end(int to_rewrite)
 	if (+(Newdemo_game_mode & GM_MULTI))
 	{
 		nd_read_byte(&cloaked);
-		for (unsigned i = 0; i < MAX_PLAYERS; ++i)
+		for (unsigned i = 0; i < MAX_PLAYABLE_PLAYERS; ++i)
 			if (cloaked & (1 << i))
 				{
 					const auto &&objp = vmobjptr(vcplayerptr(i)->objnum);

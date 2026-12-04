@@ -192,11 +192,15 @@ static inline player_ship_color get_team_color(const team_number tnum)
 
 // What version of the multiplayer protocol is this? Increment each time something drastic changes in Multiplayer without the version number changes. Reset to 0 each time the version of the game changes
 constexpr std::uint16_t MULTI_PROTO_VERSION{17};
+// The mission is identified on the wire by its full slug (the mission's file name without the extension) and the SHA-256 of its contents.  An all-zero hash means that the host did not compute one.
+constexpr std::size_t MISSION_SLUG_MAX_LENGTH{64};
+constexpr std::size_t MISSION_HASH_SIZE{32};
 // PROTOCOL VARIABLES AND DEFINES - END
 
 // limits for Packets (i.e. positional updates) per sec
 #define MIN_PPS 5
-#define MAX_PPS 40
+#define MAX_PPS 60
+#define DEFAULT_PPS 40
 
 #ifdef DXX_BUILD_DESCENT
 #if DXX_BUILD_DESCENT == 1
@@ -445,10 +449,19 @@ extern const enumerated_array<char[8], MULTI_GAME_TYPE_COUNT, network_game_type>
 
 namespace dcx {
 
+/* Ship colors and textures exist for MAX_PLAYABLE_PLAYERS players.  Slot
+ * MAX_PLAYABLE_PLAYERS is only playable when a dedicated host holds slot 0, so
+ * it can share slot 0's appearance without ever being on screen with it.
+ */
+static constexpr unsigned multi_ship_appearance(const playernum_t pnum)
+{
+	return pnum % MAX_PLAYABLE_PLAYERS;
+}
+
 /* Stub for mods that remap player colors */
 static constexpr player_ship_color get_player_color(const playernum_t pnum)
 {
-	return static_cast<player_ship_color>(pnum);
+	return static_cast<player_ship_color>(multi_ship_appearance(pnum));
 }
 
 extern std::array<objnum_t, MAX_NET_CREATE_OBJECTS> Net_create_objnums;
@@ -468,6 +481,8 @@ enum class ship_position_update : uint8_t
 void multi_send_position(object &, ship_position_update = ship_position_update::regular);
 uint32_t multi_next_position_sequence();
 bool multi_accept_position(playernum_t, uint32_t sequence, ship_position_update);
+/* Accept a pdata_v2 sequence number if it is newer than all accepted so far. */
+bool multi_accept_pdata_sequence(playernum_t, uint16_t sequence);
 void multi_reset_position_sequence(playernum_t);
 void multi_send_kill(vmobjptridx_t objnum);
 void multi_send_remobj(vmobjidx_t objnum);
@@ -659,7 +674,19 @@ extern multi_macro_message_index multi_defining_message;
 
 vms_vector multi_get_vector(std::span<const uint8_t, 12> buf);
 void multi_put_vector(uint8_t *buf, const vms_vector &v);
-team_number multi_get_team_from_player(uint8_t, playernum_t pnum);
+/* team_vector has one bit per playable player.  When a dedicated host holds
+ * slot 0, the playable players are slots 1 through MAX_PLAYABLE_PLAYERS, so
+ * the bit is offset by one.
+ */
+constexpr unsigned multi_team_slot_offset(const bool dedicated_host)
+{
+	return dedicated_host ? 1u : 0u;
+}
+constexpr unsigned multi_team_bit(const playernum_t pnum, const bool dedicated_host)
+{
+	return 1u << (pnum - multi_team_slot_offset(dedicated_host));
+}
+team_number multi_get_team_from_player(uint8_t, playernum_t pnum, bool dedicated_host);
 
 }
 extern void multi_send_message_start();
@@ -866,7 +893,8 @@ struct netgame_info : prohibit_void_ptr<>
 #endif
 	ntstring<NETGAME_NAME_LEN> game_name;
 	ntstring<MISSION_NAME_LEN> mission_title;
-	ntstring<8> mission_name;
+	ntstring<MISSION_SLUG_MAX_LENGTH> mission_name;
+	std::array<uint8_t, MISSION_HASH_SIZE> mission_sha256;
 	int     					levelnum;
 	Difficulty_level_type difficulty;
 	network_game_type   		gamemode;
@@ -905,7 +933,7 @@ struct netgame_info : prohibit_void_ptr<>
 	fix						level_time;
 	int						control_invul_time;
 	int						monitor_vector;
-	uint8_t	PacketsPerSec{30};
+	uint8_t	PacketsPerSec{DEFAULT_PPS};
 	ubyte						PacketLossPrevention;
 	ubyte						NoFriendlyFire;
 	per_team_array<callsign_t>						team_name;
@@ -954,9 +982,23 @@ namespace multi
 	};
 }
 
+/* True if slot 0 holds a host that does not play. */
+static inline bool multi_has_dedicated_host(const netgame_info &Netgame)
+{
+	return Netgame.players[0].connected == player_connection_status::dedicated_host;
+}
+
+/* Upper bound for Netgame.max_numplayers.  A dedicated host does not play,
+ * so it adds a slot without consuming one of the level's start positions.
+ */
+static inline unsigned multi_max_netgame_slots(const netgame_info &Netgame)
+{
+	return MAX_PLAYABLE_PLAYERS + (multi_has_dedicated_host(Netgame) ? 1u : 0u);
+}
+
 static inline team_number multi_get_team_from_player(const netgame_info &Netgame, playernum_t pnum)
 {
-	return ::dcx::multi_get_team_from_player(Netgame.team_vector, pnum);
+	return ::dcx::multi_get_team_from_player(Netgame.team_vector, pnum, multi_has_dedicated_host(Netgame));
 }
 
 static inline player_ship_color get_player_or_team_color(const netgame_info &Netgame, const game_mode_flags Game_mode, const playernum_t pnum)

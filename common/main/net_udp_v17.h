@@ -1,0 +1,563 @@
+/*
+ * This file is part of the DXX-Rebirth project.
+ * See COPYING.txt for license terms.
+ */
+
+/*
+ * Wire format of the protocol version 17 additions to the UDP protocol:
+ * the sequenced pdata_v2 position packet, the full mission slug and SHA-256
+ * hash carried by game_info/sync, and the change_mission, vote_state,
+ * vote_cast, and server_notice packets.
+ *
+ * Everything here is independent of game state, so that the formats can be
+ * tested without a running game.  All multi-byte integers are little-endian.
+ * Every reader rejects truncated input, trailing bytes, and out-of-range
+ * values.
+ */
+
+#pragma once
+
+#include "net_udp_packet.h"
+#include "object.h"
+#include <array>
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace dcx {
+
+enum class upid : uint8_t
+{
+	/* upid codes are part of the network ABI, and must be compatible with the
+	 * game running on the peer system.
+	 */
+	version_deny = 1,	// Netgame join or info has been denied due to version difference.
+	game_info_req,	// Requesting all info about a netgame.
+	game_info,	// Packet containing all info about a netgame.
+	game_info_lite_req,	// Requesting lite info about a netgame. Used for discovering games.
+	game_info_lite,	// Packet containing lite netgame info.
+	dump,	// Packet containing why player cannot join this game.
+	addplayer,	// Packet from Host containing info about a new player.
+	request,	// Packet containing request to join the game
+	quit_joining,	// Packet from a player who suddenly quits joining.
+	sync,	// Packet from host containing full netgame info to sync players up.
+	object_data,	// Packet from host containing object buffer.
+	ping,	// Packet from host containing his GameTime and the Ping list. Client returns this time to host as UPID_PONG and adapts the ping list.
+	pong,	// Packet answer from client to UPID_PING. Contains the time the initial ping packet was sent.
+	endlevel_h,	// Packet from Host to all Clients containing connect-states and kills information about everyone in the game.
+	endlevel_c,	// Packet from Client to Host containing connect-state and kills information from this Client.
+	pdata,	// Packet from player containing his movement data (pdata_v2).
+	mdata_pnorm,	// Packet containing multi buffer from a player. Priority 0,1 - no ACK needed.
+	mdata_pneedack,	// Packet containing multi buffer from a player. Priority 2 - ACK needed. Also contains pkt_num
+	mdata_ack,	// ACK packet for UPID_MDATA_P1.
+#if DXX_USE_TRACKER
+	/* Tracker upid codes are special.  They must be compatible with the
+	 * tracker, which is a separate program maintained in a different
+	 * repository[1], with its own private copy of these numbers[2].  Changing
+	 * the value of tracker codes will break communications with the tracker
+	 * program.
+	 *
+	 * [1]: https://github.com/Mako88/dxx-tracker/
+	 * [2]: https://github.com/Mako88/dxx-tracker/blob/master/RebirthTracker/RebirthTracker/PacketHandlers/ - see `[Opcode(NN)]` in the *.cs files
+	 */
+	tracker_gameinfo = 24,	// Packet containing info about a game
+	tracker_ack = 25,	// An ACK packet from the tracker
+	tracker_holepunch = 26,	// Hole punching process. Sent from client to tracker to request hole punching from game host and received by host from tracker to initiate hole punching to requesting client
+#endif
+	/* Protocol version 17 codes.  These are numbered above the tracker range
+	 * so that they cannot collide with it.
+	 */
+	change_mission = 27,	// Packet from host announcing the mission and level that will be played next.
+	vote_state,	// Packet from host describing the current map vote.
+	vote_cast,	// Packet from client choosing an option in the current map vote.
+	server_notice,	// Packet from host containing a message for display.
+};
+
+}
+
+namespace dcx::udp_packet {
+
+constexpr std::size_t mission_slug_max_length = MISSION_SLUG_MAX_LENGTH;
+constexpr std::size_t mission_hash_size = MISSION_HASH_SIZE;
+using mission_hash = std::array<uint8_t, mission_hash_size>;
+
+/* A peer built for a different protocol version cannot understand any other
+ * packet, so a request from such a peer is answered with version_deny.
+ */
+[[nodiscard]] constexpr bool protocol_version_accepted(const uint16_t sender_proto_version)
+{
+	return sender_proto_version == MULTI_PROTO_VERSION;
+}
+
+/*
+ * A mission slug names a mission on the host's filesystem and in URLs.  Only
+ * characters that are safe in both places are accepted.
+ */
+[[nodiscard]] constexpr bool valid_mission_slug(const std::string_view slug)
+{
+	if (slug.empty() || slug.size() > mission_slug_max_length || slug.front() == '.')
+		return false;
+	for (const char c : slug)
+	{
+		const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
+		if (!ok)
+			return false;
+	}
+	return true;
+}
+
+[[nodiscard]] constexpr bool valid_display_text(const std::string_view text, const std::size_t max_length)
+{
+	if (text.empty() || text.size() > max_length)
+		return false;
+	for (const char c : text)
+		if (c < 0x20 || c > 0x7e)
+			return false;
+	return true;
+}
+
+/*
+ * Sequence numbers.  A 16-bit sequence wraps in under a minute at 60 packets
+ * per second, so comparisons use serial number arithmetic: a sequence is newer
+ * if it is ahead of the previous one by less than half the range.  Duplicates
+ * and anything behind the latest accepted sequence are rejected.
+ */
+[[nodiscard]] constexpr bool sequence16_is_newer(const uint16_t sequence, const uint16_t previous)
+{
+	const uint16_t distance = static_cast<uint16_t>(sequence - previous);
+	return distance != 0 && distance < 0x8000u;
+}
+
+/* Extend a received 16-bit sequence to the 32-bit counter used by the sender,
+ * given the latest 32-bit value accepted so far.  Returns nothing if the
+ * sequence is not newer.
+ */
+[[nodiscard]] constexpr std::optional<uint32_t> widen_sequence16(const uint32_t latest, const uint16_t sequence)
+{
+	const uint16_t distance = static_cast<uint16_t>(sequence - static_cast<uint16_t>(latest));
+	if (!distance || distance >= 0x8000u)
+		return std::nullopt;
+	return latest + distance;
+}
+
+// Read the 32 bytes of a mission hash.  If the input is too short, the reader is invalidated.
+[[nodiscard]] inline mission_hash read_mission_hash(reader &input)
+{
+	mission_hash hash{};
+	const auto bytes = input.take(mission_hash_size);
+	if (bytes.size() == mission_hash_size)
+		std::copy(bytes.begin(), bytes.end(), hash.begin());
+	return hash;
+}
+
+class writer
+{
+	std::span<uint8_t> out;
+	std::size_t used{0};
+	bool valid{true};
+
+	std::span<uint8_t> reserve(const std::size_t size)
+	{
+		if (size > out.size() - used)
+		{
+			valid = false;
+			return {};
+		}
+		const auto bytes = out.subspan(used, size);
+		used += size;
+		return bytes;
+	}
+
+public:
+	explicit writer(const std::span<uint8_t> buffer) : out(buffer) {}
+
+	void u8(const uint8_t v)
+	{
+		if (const auto bytes = reserve(1); !bytes.empty())
+			bytes[0] = v;
+	}
+
+	void le16(const uint16_t v)
+	{
+		if (const auto bytes = reserve(2); !bytes.empty())
+			PUT_INTEL_SHORT(bytes.data(), v);
+	}
+
+	void le32(const uint32_t v)
+	{
+		if (const auto bytes = reserve(4); !bytes.empty())
+			PUT_INTEL_INT(bytes.data(), v);
+	}
+
+	void raw(const std::span<const uint8_t> v)
+	{
+		if (const auto bytes = reserve(v.size()); !bytes.empty())
+			std::copy(v.begin(), v.end(), bytes.begin());
+	}
+
+	// A one-byte length followed by that many bytes.
+	void prefixed(const std::string_view v)
+	{
+		if (v.size() > UINT8_MAX)
+		{
+			valid = false;
+			return;
+		}
+		u8(static_cast<uint8_t>(v.size()));
+		if (const auto bytes = reserve(v.size()); !bytes.empty())
+			std::copy(v.begin(), v.end(), reinterpret_cast<char *>(bytes.data()));
+	}
+
+	// Number of bytes written, or nothing if any write did not fit.
+	[[nodiscard]] std::optional<std::size_t> finish() const
+	{
+		if (!valid)
+			return std::nullopt;
+		return used;
+	}
+};
+
+// Read a one-byte length followed by that many bytes.
+[[nodiscard]] inline std::string_view read_prefixed(reader &input, const std::size_t max_length)
+{
+	const std::size_t length = input.u8();
+	if (length > max_length)
+	{
+		// Consume more than can remain so that the reader is invalidated.
+		input.take(SIZE_MAX);
+		return {};
+	}
+	const auto bytes = input.take(length);
+	return {reinterpret_cast<const char *>(bytes.data()), bytes.size()};
+}
+
+/* ------------------------------------------------------------------------
+ * pdata_v2: a position update from one player.
+ *
+ *   0      upid::pdata
+ *   1      sending player number
+ *   2      player_connection_status
+ *   3..48  quaternionpos: orientation w,x,y,z (4 x le16), position (3 x le32),
+ *          segment (le16), velocity (3 x le32), rotational velocity (3 x le32)
+ *   49     seq (le16)
+ *   51     sender_ms (le32): sender's clock in milliseconds
+ * ------------------------------------------------------------------------ */
+constexpr std::size_t pdata_v2_size = 3 + quaternionpos::packed_size::value + sizeof(uint16_t) + sizeof(uint32_t);
+static_assert(pdata_v2_size == 55);
+
+struct pdata_v2
+{
+	uint8_t player;
+	player_connection_status status;
+	quaternionpos qpp;
+	uint16_t seq;
+	uint32_t sender_ms;
+};
+
+namespace detail {
+
+inline void put_vector(writer &out, const vms_vector &v)
+{
+	out.le32(static_cast<uint32_t>(v.x));
+	out.le32(static_cast<uint32_t>(v.y));
+	out.le32(static_cast<uint32_t>(v.z));
+}
+
+inline vms_vector get_vector(reader &input)
+{
+	const auto x = input.le32<int32_t>();
+	const auto y = input.le32<int32_t>();
+	const auto z = input.le32<int32_t>();
+	return vms_vector{x, y, z};
+}
+
+}
+
+inline void write_pdata_v2(const std::span<uint8_t, pdata_v2_size> buf, const pdata_v2 &p)
+{
+	writer out(buf);
+	out.u8(underlying_value(upid::pdata));
+	out.u8(p.player);
+	out.u8(underlying_value(p.status));
+	out.le16(static_cast<uint16_t>(p.qpp.orient.w));
+	out.le16(static_cast<uint16_t>(p.qpp.orient.x));
+	out.le16(static_cast<uint16_t>(p.qpp.orient.y));
+	out.le16(static_cast<uint16_t>(p.qpp.orient.z));
+	detail::put_vector(out, p.qpp.pos);
+	out.le16(static_cast<uint16_t>(p.qpp.segment));
+	detail::put_vector(out, p.qpp.vel);
+	detail::put_vector(out, p.qpp.rotvel);
+	out.le16(p.seq);
+	out.le32(p.sender_ms);
+}
+
+/* Decode the fixed layout.  The segment number is not checked, because that
+ * needs the loaded level; the caller must validate it.
+ */
+[[nodiscard]] inline std::optional<pdata_v2> read_pdata_v2(const std::span<const uint8_t> bytes)
+{
+	if (bytes.size() != pdata_v2_size)
+		return std::nullopt;
+	reader input(bytes);
+	if (input.u8() != underlying_value(upid::pdata))
+		return std::nullopt;
+	pdata_v2 p{};
+	p.player = input.u8();
+	const auto status = input.u8();
+	if (p.player >= MAX_PLAYERS || status > underlying_value(player_connection_status::dedicated_host))
+		return std::nullopt;
+	p.status = player_connection_status{status};
+	p.qpp.orient.w = input.le16<int16_t>();
+	p.qpp.orient.x = input.le16<int16_t>();
+	p.qpp.orient.y = input.le16<int16_t>();
+	p.qpp.orient.z = input.le16<int16_t>();
+	p.qpp.pos = detail::get_vector(input);
+	p.qpp.segment = static_cast<segnum_t>(input.le16());
+	p.qpp.vel = detail::get_vector(input);
+	p.qpp.rotvel = detail::get_vector(input);
+	p.seq = input.le16();
+	p.sender_ms = input.le32();
+	if (!input.done())
+		return std::nullopt;
+	return p;
+}
+
+/* ------------------------------------------------------------------------
+ * change_mission: the host announces the mission and level that will be
+ * played next.  A client that does not have the mission uses the slug and
+ * hash to fetch it.
+ *
+ *   0  upid::change_mission
+ *   1  slug length N (1..64), then N bytes of slug
+ *   .. levelnum (le32; negative for secret levels)
+ *   .. sha256 (32 bytes) of the mission
+ *   .. game_mode_flags (le32)
+ * ------------------------------------------------------------------------ */
+struct change_mission_packet
+{
+	std::string mission_slug;
+	int32_t levelnum;
+	mission_hash sha256;
+	uint32_t game_mode_flags;
+};
+
+constexpr std::size_t change_mission_max_size = 1 + 1 + mission_slug_max_length + 4 + mission_hash_size + 4;
+
+[[nodiscard]] inline std::optional<std::size_t> write_change_mission(const std::span<uint8_t> buf, const change_mission_packet &p)
+{
+	if (!valid_mission_slug(p.mission_slug) || !valid_level(p.levelnum))
+		return std::nullopt;
+	writer out(buf);
+	out.u8(underlying_value(upid::change_mission));
+	out.prefixed(p.mission_slug);
+	out.le32(static_cast<uint32_t>(p.levelnum));
+	out.raw(p.sha256);
+	out.le32(p.game_mode_flags);
+	return out.finish();
+}
+
+[[nodiscard]] inline std::optional<change_mission_packet> read_change_mission(const std::span<const uint8_t> bytes)
+{
+	reader input(bytes);
+	if (input.u8() != underlying_value(upid::change_mission))
+		return std::nullopt;
+	change_mission_packet p{};
+	p.mission_slug = std::string(read_prefixed(input, mission_slug_max_length));
+	p.levelnum = input.le32<int32_t>();
+	p.sha256 = read_mission_hash(input);
+	p.game_mode_flags = input.le32();
+	if (!input.done() || !valid_mission_slug(p.mission_slug) || !valid_level(p.levelnum))
+		return std::nullopt;
+	return p;
+}
+
+/* ------------------------------------------------------------------------
+ * vote_state: the host describes the current map vote.
+ *
+ *   0  upid::vote_state
+ *   1  phase
+ *   2  seconds_remaining (le16)
+ *   4  option count (0..max_vote_options)
+ *   5  for each option: slug (length-prefixed), title (length-prefixed),
+ *      levelnum (le32), vote_count (le16)
+ *   .. my_vote: index of the option the receiver voted for, or
+ *      vote_no_selection
+ * ------------------------------------------------------------------------ */
+enum class vote_phase : uint8_t
+{
+	idle,
+	voting,
+	passed,
+	failed,
+};
+
+constexpr unsigned max_vote_options = 8;
+constexpr std::size_t vote_title_max_length = 40;
+constexpr uint8_t vote_no_selection = UINT8_MAX;
+
+struct vote_option
+{
+	std::string slug;
+	std::string title;
+	int32_t levelnum;
+	uint16_t vote_count;
+	bool operator==(const vote_option &) const = default;
+};
+
+struct vote_state_packet
+{
+	vote_phase phase;
+	uint16_t seconds_remaining;
+	std::vector<vote_option> options;
+	uint8_t my_vote;
+	bool operator==(const vote_state_packet &) const = default;
+};
+
+constexpr std::size_t vote_state_max_size = 1 + 1 + 2 + 1 + max_vote_options * (1 + mission_slug_max_length + 1 + vote_title_max_length + 4 + 2) + 1;
+static_assert(vote_state_max_size <= UPID_MAX_SIZE);
+
+[[nodiscard]] constexpr bool valid_vote_selection(const uint8_t my_vote, const std::size_t option_count)
+{
+	return my_vote == vote_no_selection || my_vote < option_count;
+}
+
+[[nodiscard]] inline std::optional<std::size_t> write_vote_state(const std::span<uint8_t> buf, const vote_state_packet &p)
+{
+	if (p.phase > vote_phase::failed || p.options.size() > max_vote_options || !valid_vote_selection(p.my_vote, p.options.size()))
+		return std::nullopt;
+	writer out(buf);
+	out.u8(underlying_value(upid::vote_state));
+	out.u8(underlying_value(p.phase));
+	out.le16(p.seconds_remaining);
+	out.u8(static_cast<uint8_t>(p.options.size()));
+	for (const auto &o : p.options)
+	{
+		if (!valid_mission_slug(o.slug) || !valid_display_text(o.title, vote_title_max_length) || !valid_level(o.levelnum))
+			return std::nullopt;
+		out.prefixed(o.slug);
+		out.prefixed(o.title);
+		out.le32(static_cast<uint32_t>(o.levelnum));
+		out.le16(o.vote_count);
+	}
+	out.u8(p.my_vote);
+	return out.finish();
+}
+
+[[nodiscard]] inline std::optional<vote_state_packet> read_vote_state(const std::span<const uint8_t> bytes)
+{
+	reader input(bytes);
+	if (input.u8() != underlying_value(upid::vote_state))
+		return std::nullopt;
+	vote_state_packet p{};
+	const auto phase = input.u8();
+	if (phase > underlying_value(vote_phase::failed))
+		return std::nullopt;
+	p.phase = vote_phase{phase};
+	p.seconds_remaining = input.le16();
+	const auto count = input.u8();
+	if (count > max_vote_options)
+		return std::nullopt;
+	for (unsigned i = 0; i != count; ++i)
+	{
+		vote_option o{};
+		o.slug = std::string(read_prefixed(input, mission_slug_max_length));
+		o.title = std::string(read_prefixed(input, vote_title_max_length));
+		o.levelnum = input.le32<int32_t>();
+		o.vote_count = input.le16();
+		if (!valid_mission_slug(o.slug) || !valid_display_text(o.title, vote_title_max_length) || !valid_level(o.levelnum))
+			return std::nullopt;
+		p.options.push_back(std::move(o));
+	}
+	p.my_vote = input.u8();
+	if (!input.done() || !valid_vote_selection(p.my_vote, p.options.size()))
+		return std::nullopt;
+	return p;
+}
+
+/* ------------------------------------------------------------------------
+ * vote_cast: a client chooses an option.  The index is checked against the
+ * option count of the vote in progress by the host.
+ *
+ *   0  upid::vote_cast
+ *   1  option_index (0..max_vote_options - 1)
+ * ------------------------------------------------------------------------ */
+constexpr std::size_t vote_cast_size = 2;
+
+[[nodiscard]] inline std::optional<std::size_t> write_vote_cast(const std::span<uint8_t> buf, const uint8_t option_index)
+{
+	if (option_index >= max_vote_options)
+		return std::nullopt;
+	writer out(buf);
+	out.u8(underlying_value(upid::vote_cast));
+	out.u8(option_index);
+	return out.finish();
+}
+
+[[nodiscard]] inline std::optional<uint8_t> read_vote_cast(const std::span<const uint8_t> bytes)
+{
+	if (bytes.size() != vote_cast_size)
+		return std::nullopt;
+	reader input(bytes);
+	if (input.u8() != underlying_value(upid::vote_cast))
+		return std::nullopt;
+	const auto option_index = input.u8();
+	if (option_index >= max_vote_options)
+		return std::nullopt;
+	return option_index;
+}
+
+/* ------------------------------------------------------------------------
+ * server_notice: a message from the host for display.
+ *
+ *   0  upid::server_notice
+ *   1  severity
+ *   2  text (length-prefixed, 1..server_notice_max_length printable ASCII)
+ * ------------------------------------------------------------------------ */
+enum class notice_severity : uint8_t
+{
+	info,
+	warning,
+	error,
+};
+
+constexpr std::size_t server_notice_max_length = 200;
+constexpr std::size_t server_notice_max_size = 1 + 1 + 1 + server_notice_max_length;
+
+struct server_notice_packet
+{
+	notice_severity severity;
+	std::string text;
+	bool operator==(const server_notice_packet &) const = default;
+};
+
+[[nodiscard]] inline std::optional<std::size_t> write_server_notice(const std::span<uint8_t> buf, const server_notice_packet &p)
+{
+	if (p.severity > notice_severity::error || !valid_display_text(p.text, server_notice_max_length))
+		return std::nullopt;
+	writer out(buf);
+	out.u8(underlying_value(upid::server_notice));
+	out.u8(underlying_value(p.severity));
+	out.prefixed(p.text);
+	return out.finish();
+}
+
+[[nodiscard]] inline std::optional<server_notice_packet> read_server_notice(const std::span<const uint8_t> bytes)
+{
+	reader input(bytes);
+	if (input.u8() != underlying_value(upid::server_notice))
+		return std::nullopt;
+	server_notice_packet p{};
+	const auto severity = input.u8();
+	if (severity > underlying_value(notice_severity::error))
+		return std::nullopt;
+	p.severity = notice_severity{severity};
+	p.text = std::string(read_prefixed(input, server_notice_max_length));
+	if (!input.done() || !valid_display_text(p.text, server_notice_max_length))
+		return std::nullopt;
+	return p;
+}
+
+}

@@ -74,18 +74,26 @@ enum class kmatrix_status_mode : uint8_t
 
 static void kmatrix_redraw_coop(grs_canvas &canvas, fvcobjptr &vcobjptr, font_y_scale_float);
 
+/* The matrix has a row and column for each player.  A dedicated host holds
+ * slot 0 but does not appear in the list from multi_get_kill_list.
+ */
+static unsigned kmatrix_player_count()
+{
+	return N_players - (multi_has_dedicated_host(Netgame) ? 1u : 0u);
+}
+
 static void kmatrix_draw_item(fvcobjptr &vcobjptr, grs_canvas &canvas, const grs_font &cv_font, const playernum_t i, const playernum_array_t &sorted, const font_y_scale_float fspacy)
 {
 	const auto y = fspacy(80 + i * 9);
 	const auto &&fspacx = FSPACX();
 	auto &p = *vcplayerptr(sorted[i]);
-	gr_string(canvas, cv_font, fspacx(CENTERING_OFFSET(N_players)), y, static_cast<const char *>(p.callsign));
+	gr_string(canvas, cv_font, fspacx(CENTERING_OFFSET(kmatrix_player_count())), y, static_cast<const char *>(p.callsign));
 
 	const auto &&rgb10 = BM_XRGB(10, 10, 10);
 	const auto &&rgb25 = BM_XRGB(25, 25, 25);
-	for (playernum_t j = 0; j < N_players; ++j)
+	for (playernum_t j = 0; j < kmatrix_player_count(); ++j)
 	{
-		const auto x = fspacx(70 + CENTERING_OFFSET(N_players) + j * 25);
+		const auto x = fspacx(70 + CENTERING_OFFSET(kmatrix_player_count()) + j * 25);
 
 		const auto kmij = kill_matrix[sorted[i]][sorted[j]];
 		if (sorted[i]==sorted[j])
@@ -117,7 +125,7 @@ static void kmatrix_draw_item(fvcobjptr &vcobjptr, grs_canvas &canvas, const grs
 				) * 100.0
 			);
 
-	const auto x = fspacx(60 + CENTERING_OFFSET(N_players) + N_players * 25);
+	const auto x = fspacx(60 + CENTERING_OFFSET(kmatrix_player_count()) + kmatrix_player_count() * 25);
 	gr_set_fontcolor(canvas, rgb25, TRANSPARENCY_COLOR);
 	gr_printf(canvas, cv_font, x, y, "%4d/%i%%", player_info.net_kills_total, eff <= 0 ? 0 : eff);
 }
@@ -127,9 +135,9 @@ static void kmatrix_draw_names(grs_canvas &canvas, const grs_font &cv_font, cons
 	const auto &&fspacx = FSPACX();
 	const auto &&fspacy_header = fspacy(65);
 	const auto &&rgb31 = BM_XRGB(31, 31, 31);
-	for (playernum_t j = 0; j < N_players; ++j)
+	for (playernum_t j = 0; j < kmatrix_player_count(); ++j)
 	{
-		const auto x = fspacx(70 + CENTERING_OFFSET(N_players) + j * 25);
+		const auto x = fspacx(70 + CENTERING_OFFSET(kmatrix_player_count()) + j * 25);
 
 		color_t c;
 		const auto sj = sorted[j];
@@ -145,7 +153,7 @@ static void kmatrix_draw_names(grs_canvas &canvas, const grs_font &cv_font, cons
 		gr_set_fontcolor(canvas, c, TRANSPARENCY_COLOR);
 		gr_printf(canvas, cv_font, x, fspacy_header, "%c", p.callsign[0u]);
 	}
-	const auto x = fspacx(72 + CENTERING_OFFSET(N_players) + N_players * 25);
+	const auto x = fspacx(72 + CENTERING_OFFSET(kmatrix_player_count()) + kmatrix_player_count() * 25);
 	gr_set_fontcolor(canvas, rgb31, TRANSPARENCY_COLOR);
 	gr_string(canvas, cv_font, x, fspacy_header, "K/E");
 	if (const auto m = Current_mission.get())
@@ -255,7 +263,7 @@ static void kmatrix_redraw(grs_canvas &canvas, kmatrix_window *const km)
 		multi_get_kill_list(sorted);
 		kmatrix_draw_names(canvas, game_font, sorted, fspacy);
 
-		for (unsigned i = 0; i < N_players; ++i)
+		for (unsigned i = 0; i < kmatrix_player_count(); ++i)
 		{
 			if (vcplayerptr(sorted[i])->connected == player_connection_status::disconnected)
 				gr_set_fontcolor(canvas, gr_find_closest_color(31, 31, 31), TRANSPARENCY_COLOR);
@@ -288,12 +296,12 @@ static void kmatrix_redraw_coop(grs_canvas &canvas, fvcobjptr &vcobjptr, const f
 	auto &game_font = *GAME_FONT;
 	const auto &&fspacx = FSPACX();
 	kmatrix_draw_coop_names(canvas, game_font, fspacy);
-	const auto x_callsign = fspacx(CENTERING_OFFSET(N_players));
+	const auto x_callsign = fspacx(CENTERING_OFFSET(kmatrix_player_count()));
 	const auto x_centerscreen{CENTERSCREEN};
 	const auto &&fspacx50 = fspacx(50);
 	const auto rgb60_40_10 = BM_XRGB(60, 40, 10);
 
-	for (playernum_t i = 0; i < N_players; ++i)
+	for (playernum_t i = 0; i < kmatrix_player_count(); ++i)
 	{
 		auto &plr = *vcplayerptr(sorted[i]);
 		int r, g, b;
@@ -379,7 +387,7 @@ window_event_result kmatrix_window::event_handler(const d_event &event)
 
 			// Check if all connected players are also looking at this screen ...
 			range_for (auto &i, Players)
-					if (i.connected != player_connection_status::disconnected && i.connected != player_connection_status::end_menu && i.connected != player_connection_status::died_in_mine)
+					if (player_connection_is_participant(i.connected) && i.connected != player_connection_status::end_menu && i.connected != player_connection_status::died_in_mine)
 					{
 						playing = kmatrix_status_mode::reactor_countdown_running;
 						break;

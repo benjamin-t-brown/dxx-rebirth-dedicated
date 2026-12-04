@@ -21,6 +21,7 @@
 #include <stdexcept>
 #include <string>
 
+#undef main	/* Boost.Test supplies the test entry point. */
 #define BOOST_TEST_DYN_LINK
 #define BOOST_TEST_MODULE Rebirth PhysicsFS RWops
 #include <boost/test/unit_test.hpp>
@@ -94,7 +95,7 @@ public:
 	physfsrwops_test_fixture() :
 		RAIItemporary_physfs_mounted_directory{"dxx-rebirth-physfsrwops-"}
 	{
-		std::string pathname{directory / filename};
+		std::string pathname{(directory / filename).string()};
 		std::ofstream output{pathname, std::ios::binary};
 		output.write(reinterpret_cast<const char *>(payload.data()), payload.size());
 		if (!output)

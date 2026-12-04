@@ -4,6 +4,7 @@
 #include <forward_list>
 #include <vector>
 
+#undef main	/* Boost.Test supplies the test entry point. */
 #define BOOST_TEST_DYN_LINK
 #define BOOST_TEST_MODULE Rebirth zip
 #include <boost/test/unit_test.hpp>

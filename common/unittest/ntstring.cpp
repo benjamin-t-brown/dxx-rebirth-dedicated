@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <limits>
 
+#undef main	/* Boost.Test supplies the test entry point. */
 #define BOOST_TEST_DYN_LINK
 #define BOOST_TEST_MODULE Rebirth fixed-capacity strings
 #include <boost/test/unit_test.hpp>

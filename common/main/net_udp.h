@@ -19,6 +19,7 @@
 #include "d_array.h"
 #include "d_bitset.h"
 #include <array>
+#include <string_view>
 
 namespace dcx::udp_packet {
 struct change_mission_packet;
@@ -61,7 +62,25 @@ window_event_result net_udp_setup_game(const d_select_event &);
 
 /* Host to players: announce the mission and level to be played next. */
 void net_udp_send_change_mission(const udp_packet::change_mission_packet &);
+/* Client side of upid::change_mission: make the announced mission available
+ * (through the hook below), unload the previous mission, load the new one, and
+ * start the level without leaving the game. */
 window_event_result net_udp_follow_dedicated_mission();
+enum class mission_availability : uint8_t
+{
+	available,	// the mission can be loaded now
+	pending,	// a download is in progress; ask again next frame
+	unavailable,	// the mission cannot be obtained
+};
+using ensure_mission_available_hook = mission_availability (*)(std::string_view slug, const std::array<uint8_t, MISSION_HASH_SIZE> &sha256);
+/* Install the hook that makes a mission available.  The default hook checks the
+ * local filesystem; the Emscripten build installs one that downloads the file
+ * over HTTP.  Passing nullptr restores the default. */
+void net_udp_set_ensure_mission_available_hook(ensure_mission_available_hook);
+mission_availability net_udp_ensure_mission_available(std::string_view slug, const std::array<uint8_t, MISSION_HASH_SIZE> &sha256);
+/* SHA-256 of the file that defines the current mission, or all zero if it
+ * cannot be read. */
+std::array<uint8_t, MISSION_HASH_SIZE> net_udp_current_mission_sha256();
 /* Host to players: describe the map vote.  Each player is told their own vote. */
 void net_udp_send_vote_state(const udp_packet::vote_state_packet &);
 /* Player to host: vote for an option of the current map vote. */

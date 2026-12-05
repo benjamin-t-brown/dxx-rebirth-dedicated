@@ -34,6 +34,7 @@
 #include "d_levelstate.h"
 #include "endlevel.h"
 #include "game.h"
+#include "mapvote.h"
 #include "gameseq.h"
 #include "inferno.h"
 #include "mission.h"
@@ -69,7 +70,8 @@ struct server_config
 	unsigned playtime = 0;
 	unsigned kill_goal = 0;
 	unsigned intermission = 3;
-	unsigned vote_time = 0;
+	unsigned vote_time = 20;
+	::dcx::mapvote::config mapvote;
 	uint16_t udp_port = UDP_PORT_DEFAULT;
 	bool shareware = true;
 	std::string admin_socket;
@@ -91,6 +93,14 @@ server_config read_config(const std::string &path)
 	if (!Json::parseFromStream(reader, file, &root, &error) || !root.isObject())
 		throw std::runtime_error("Invalid server config " + path + ": " + error);
 
+	const auto double_value = [&](const char *key, const double fallback) {
+		if (!root.isMember(key))
+			return fallback;
+		const auto &value = root[key];
+		if (!value.isNumeric() || value.asDouble() <= 0.0 || value.asDouble() > 1.0)
+			throw std::runtime_error(std::string(key) + " must be a number in (0, 1]");
+		return value.asDouble();
+	};
 	const auto string_value = [&](const char *key, const std::string &fallback) {
 		if (!root.isMember(key))
 			return fallback;
@@ -137,7 +147,20 @@ server_config read_config(const std::string &path)
 	config.playtime = unsigned_value("playtime_seconds", config.playtime, 0, std::numeric_limits<fix>::max() / F1_0);
 	config.kill_goal = unsigned_value("kill_goal", config.kill_goal, 0, std::numeric_limits<int16_t>::max());
 	config.intermission = unsigned_value("intermission_seconds", config.intermission, 1, 120);
+	// "vote_seconds" is the former name of intermission_vote_sec.
 	config.vote_time = unsigned_value("vote_seconds", config.vote_time, 0, 120);
+	config.vote_time = unsigned_value("intermission_vote_sec", config.vote_time, 0, 120);
+	config.mapvote.intermission_vote_sec = config.vote_time;
+	config.mapvote.vote_options_count = unsigned_value("vote_options_count", config.mapvote.vote_options_count, 1, ::dcx::mapvote::max_ballot_options);
+	config.mapvote.exclude_recent_maps = unsigned_value("exclude_recent_maps", config.mapvote.exclude_recent_maps, 0, 64);
+	config.mapvote.rtv_threshold = double_value("rtv_threshold", config.mapvote.rtv_threshold);
+	config.mapvote.early_lock_threshold = double_value("early_lock_threshold", config.mapvote.early_lock_threshold);
+	if (root.isMember("allow_extend_current"))
+	{
+		if (!root["allow_extend_current"].isBool())
+			throw std::runtime_error("allow_extend_current must be a boolean");
+		config.mapvote.allow_extend_current = root["allow_extend_current"].asBool();
+	}
 	config.udp_port = static_cast<uint16_t>(unsigned_value("udp_port", config.udp_port, 1, UINT16_MAX));
 	config.admin_socket = string_value("admin_socket_path", {});
 	if (root.isMember("mission_pool"))
@@ -385,6 +408,7 @@ void load_rotation_level(const rotation_level &level)
 		throw std::runtime_error(level.mission_path + ": " + error);
 	Netgame.mission_name.copy_if(level.slug.c_str(), level.slug.size() + 1);
 	Netgame.mission_title = Current_mission->mission_name;
+	Netgame.mission_sha256 = net_udp_current_mission_sha256();
 	if (StartNewLevel(level.level) == window_event_result::close)
 		throw std::runtime_error("Could not start " + level.slug + " level " + std::to_string(level.level));
 	Network_status = network_state::playing;
@@ -407,29 +431,47 @@ bool kill_goal_reached(const unsigned goal)
 	return false;
 }
 
-udp_packet::vote_state_packet begin_vote(const std::vector<rotation_level> &rotation, const std::size_t first, const uint16_t seconds)
+::dcx::mapvote::map_entry to_map_entry(const rotation_level &level)
 {
-	dedicated_udp_reset_votes();
-	udp_packet::vote_state_packet vote{udp_packet::vote_phase::voting, seconds, {}, udp_packet::vote_no_selection};
-	const auto options = std::min<std::size_t>(rotation.size(), udp_packet::max_vote_options);
-	for (std::size_t i = 0; i < options; ++i)
-	{
-		const auto &candidate = rotation[(first + i) % rotation.size()];
-		auto title = candidate.title;
-		if (!udp_packet::valid_display_text(title, udp_packet::vote_title_max_length))
-			title = candidate.slug.substr(0, udp_packet::vote_title_max_length);
-		vote.options.push_back({candidate.slug, std::move(title), candidate.level, 0});
-	}
-	net_udp_send_vote_state(vote);
-	return vote;
+	auto title = ::dcx::mapvote::sanitize_title(level.title);
+	if (title.empty())
+		title = level.slug.substr(0, udp_packet::vote_title_max_length);
+	return {level.slug, std::move(title), level.level};
 }
 
-void end_vote(udp_packet::vote_state_packet &vote, const bool passed)
+std::size_t rotation_index_for(const std::vector<rotation_level> &rotation, const ::dcx::mapvote::map_entry &map)
 {
-	vote.phase = passed ? udp_packet::vote_phase::passed : udp_packet::vote_phase::failed;
-	vote.seconds_remaining = 0;
-	net_udp_send_vote_state(vote);
-	dedicated_udp_reset_votes();
+	for (std::size_t i = 0; i < rotation.size(); ++i)
+		if (rotation[i].slug == map.slug && rotation[i].level == map.levelnum)
+			return i;
+	for (std::size_t i = 0; i < rotation.size(); ++i)
+		if (rotation[i].slug == map.slug)
+			return i;
+	return 0;
+}
+
+/* One map per mission: players vote for missions, which start at their first
+ * compatible level. */
+std::vector<::dcx::mapvote::map_entry> make_vote_pool(const std::vector<rotation_level> &rotation)
+{
+	std::vector<::dcx::mapvote::map_entry> pool;
+	for (const auto &level : rotation)
+		if (std::ranges::none_of(pool, [&](const auto &m) { return m.slug == level.slug; }))
+			pool.push_back(to_map_entry(level));
+	return pool;
+}
+
+udp_packet::vote_state_packet make_vote_packet(const ::dcx::mapvote::controller &mv, const udp_packet::vote_phase phase, const uint16_t seconds)
+{
+	udp_packet::vote_state_packet packet{phase, seconds, {}, udp_packet::vote_no_selection};
+	const auto counts = mv.tally();
+	for (std::size_t i = 0; i < mv.ballot().size(); ++i)
+	{
+		const auto &map = mv.ballot()[i].map;
+		auto title = map.title.empty() ? map.slug.substr(0, udp_packet::vote_title_max_length) : map.title;
+		packet.options.push_back({map.slug, std::move(title), map.levelnum, static_cast<uint16_t>(counts[i])});
+	}
+	return packet;
 }
 
 void run_matches(const server_config &config, const std::vector<rotation_level> &rotation, const admin_socket &admin)
@@ -440,10 +482,25 @@ void run_matches(const server_config &config, const std::vector<rotation_level> 
 	auto last_frame = clock::now();
 	auto last_announcement = last_frame;
 	auto intermission_end = last_frame;
-	auto vote_end = last_frame;
 	auto last_vote_update = last_frame;
-	udp_packet::vote_state_packet vote{};
-	const bool voting_enabled = config.vote_time && rotation.size() > 1;
+	auto &mapvote = dedicated_mapvote();
+	const bool voting_enabled = config.vote_time && (mapvote.pool().size() > 1 || config.mapvote.allow_extend_current);
+
+	const auto finish_vote = [&] {
+		const auto result = mapvote.resolve();
+		next = rotation_index_for(rotation, result.map);
+		const bool fallback = result.reason == ::dcx::mapvote::resolution_reason::rotation_fallback;
+		net_udp_send_vote_state(make_vote_packet(mapvote, fallback ? udp_packet::vote_phase::failed : udp_packet::vote_phase::passed, 0));
+		const auto title = fallback ? rotation[next].title : result.map.title;
+		dedicated_mapvote_notice(fallback
+			? "No votes. Next map by rotation: " + title
+			: "Next map: " + title + " (" + std::to_string(result.votes) + " vote" + (result.votes == 1 ? "" : "s") +
+				(result.reason == ::dcx::mapvote::resolution_reason::tie_break ? ", tie broken by ballot order)" : ")"));
+		std::printf("Map vote result: %s level %d (%s)\n", rotation[next].slug.c_str(), rotation[next].level,
+			fallback ? "rotation" : "vote");
+		dedicated_udp_reset_votes();
+		mapvote.reset();
+	};
 
 	while (!stop_requested)
 	{
@@ -451,6 +508,10 @@ void run_matches(const server_config &config, const std::vector<rotation_level> 
 		{
 			current = next;
 			load_rotation_level(rotation[current]);
+			mapvote.note_map_played(rotation[current].slug);
+			mapvote.reset();
+			(void)dedicated_mapvote_take_rtv();
+			(void)dedicated_mapvote_take_dirty();
 			state = dedicated_match_state::waiting_for_players;
 			std::printf("WaitingForPlayers on UDP port %u\n", static_cast<unsigned>(config.udp_port));
 		}
@@ -479,7 +540,6 @@ void run_matches(const server_config &config, const std::vector<rotation_level> 
 		}
 
 		const char *end_reason = nullptr;
-		std::optional<std::size_t> selected_level;
 		if (state == dedicated_match_state::playing)
 		{
 			if (now - last_frame >= 5ms)
@@ -498,27 +558,10 @@ void run_matches(const server_config &config, const std::vector<rotation_level> 
 				end_reason = "reactor destroyed";
 			else if (intermission_requested || dedicated_udp_all_players_finished())
 				end_reason = "level complete";
-
-			if (!end_reason && voting_enabled && admin_action == admin_command::vote &&
-				vote.phase != udp_packet::vote_phase::voting)
-			{
-				vote = begin_vote(rotation, (current + 1) % rotation.size(), config.vote_time);
-				last_vote_update = now;
-				vote_end = now + std::chrono::seconds{config.vote_time};
-			}
-			if (vote.phase == udp_packet::vote_phase::voting)
-			{
-				dedicated_udp_tally_votes(vote);
-				const auto winner = std::ranges::max_element(vote.options, {}, &udp_packet::vote_option::vote_count);
-				if (!end_reason && winner->vote_count > playing_count / 2u)
-				{
-					selected_level = (current + 1 + std::distance(vote.options.begin(), winner)) % rotation.size();
-					end_reason = "vote";
-					end_vote(vote, true);
-				}
-				else if (end_reason || now >= vote_end || !playing_count)
-					end_vote(vote, false);
-			}
+			else if (dedicated_mapvote_take_rtv())
+				end_reason = "rtv";
+			else if (voting_enabled && admin_action == admin_command::vote)
+				end_reason = "admin vote";
 		}
 		if (admin_action == admin_command::next && state != dedicated_match_state::intermission)
 			end_reason = "admin";
@@ -531,34 +574,41 @@ void run_matches(const server_config &config, const std::vector<rotation_level> 
 			multi::udp::dispatch->send_endlevel_packet();
 			std::printf("Intermission (%s)\n", end_reason);
 
-			next = selected_level.value_or((current + 1) % rotation.size());
-			if (vote.phase == udp_packet::vote_phase::voting)
-				end_vote(vote, false);
+			next = (current + 1) % rotation.size();
 			auto intermission_seconds = config.intermission;
-			if (voting_enabled && playing_count && !selected_level && admin_action != admin_command::next)
+			if (voting_enabled && playing_count && admin_action != admin_command::next)
 			{
 				intermission_seconds = std::max(intermission_seconds, config.vote_time);
-				vote = begin_vote(rotation, next, static_cast<uint16_t>(intermission_seconds));
+				dedicated_udp_reset_votes();
+				mapvote.begin_ballot(rotation[current].slug, to_map_entry(rotation[next]), rotation[current].level);
+				net_udp_send_vote_state(make_vote_packet(mapvote, udp_packet::vote_phase::voting, static_cast<uint16_t>(intermission_seconds)));
+				for (const auto &line : mapvote.ballot_summary(intermission_seconds))
+					dedicated_mapvote_notice(line);
 				last_vote_update = now;
 			}
 			last_announcement = now;
 			intermission_end = now + std::chrono::seconds{intermission_seconds};
-			vote_end = intermission_end;
 		}
 		if (state == dedicated_match_state::intermission)
 		{
-			if (now >= intermission_end)
+			bool done = now >= intermission_end;
+			if (mapvote.current_phase() == ::dcx::mapvote::phase::voting)
 			{
-				if (vote.phase == udp_packet::vote_phase::voting)
+				dedicated_mapvote_sync_players();
+				if (done || !playing_count || mapvote.early_lock(playing_count))
 				{
-					dedicated_udp_tally_votes(vote);
-					const auto winner = std::ranges::max_element(vote.options, {}, &udp_packet::vote_option::vote_count);
-					if (winner->vote_count)
-						next = (next + std::distance(vote.options.begin(), winner)) % rotation.size();
-					end_vote(vote, winner->vote_count != 0);
+					finish_vote();
+					done = true;
 				}
-				state = dedicated_match_state::loading_mission;
+				else if (dedicated_mapvote_take_dirty() || now - last_vote_update >= 1s)
+				{
+					last_vote_update = now;
+					net_udp_send_vote_state(make_vote_packet(mapvote, udp_packet::vote_phase::voting,
+						static_cast<uint16_t>(std::chrono::ceil<std::chrono::seconds>(intermission_end - now).count())));
+				}
 			}
+			if (done)
+				state = dedicated_match_state::loading_mission;
 			else if (now - last_announcement >= 1s)
 			{
 				last_announcement = now;
@@ -569,13 +619,6 @@ void run_matches(const server_config &config, const std::vector<rotation_level> 
 		{
 			state = dedicated_match_state::waiting_for_players;
 			std::puts("WaitingForPlayers");
-		}
-		if (vote.phase == udp_packet::vote_phase::voting && now < vote_end && now - last_vote_update >= 1s)
-		{
-			last_vote_update = now;
-			dedicated_udp_tally_votes(vote);
-			vote.seconds_remaining = std::chrono::ceil<std::chrono::seconds>(vote_end - now).count();
-			net_udp_send_vote_state(vote);
 		}
 	}
 }
@@ -627,6 +670,8 @@ int run_dedicated_server(char *base_hog)
 		if (stop_requested)
 			return EXIT_SUCCESS;
 		const admin_socket admin(config.admin_socket);
+		dedicated_mapvote_configure(config.mapvote, make_vote_pool(rotation),
+			static_cast<uint32_t>(std::chrono::steady_clock::now().time_since_epoch().count()));
 
 		init_game();
 		InterfaceUniqueState.PilotName = "Server";

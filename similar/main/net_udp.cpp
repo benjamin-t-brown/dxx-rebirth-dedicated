@@ -38,6 +38,8 @@
 #include "net_udp_rate_limit.h"
 #include "net_udp_rejoin.h"
 #include "net_udp_v17.h"
+#include "sha256.h"
+#include "mapvote.h"
 #include "multi_authorize.h"
 #include "game.h"
 #include "gauges.h"
@@ -3582,7 +3584,12 @@ static void net_udp_process_vote_cast(const std::span<const uint8_t> buf, const 
 		{
 			const auto status = vcplayerptr(i)->connected;
 			if (DXX_DEDICATED ? dedicated_udp_is_match_player(status) : status != player_connection_status::disconnected)
+			{
 				UDP_vote_choice[i] = *option_index;
+#if DXX_DEDICATED
+				dedicated_mapvote_cast(i, *option_index);
+#endif
+			}
 			return;
 		}
 }
@@ -3617,22 +3624,123 @@ void net_udp_send_change_mission(const udp_packet::change_mission_packet &packet
 		net_udp_send_to_players(std::span{buf}.first(*length));
 }
 
+namespace {
+
+ensure_mission_available_hook UDP_ensure_mission_hook = nullptr;
+
+bool mission_file_exists(const char *const slug)
+{
+	char name[PATH_MAX];
+	for (const char *const extension : {".hog", ".msn", ".mn2"})
+	{
+		for (const char *const dir : {"", MISSION_DIR})
+		{
+			std::snprintf(name, sizeof(name), "%s%s%s", dir, slug, extension);
+			if (PHYSFSX_exists_ignorecase(name))
+				return true;
+		}
+	}
+	return false;
+}
+
+mission_availability default_ensure_mission_available(const std::string_view slug, const std::array<uint8_t, MISSION_HASH_SIZE> &)
+{
+	const std::string name{dedicated_mission_name(std::string{slug}.c_str())};
+	if (Current_mission && !d_stricmp(name.c_str(), &*Current_mission->filename))
+		return mission_availability::available;
+#if DXX_BUILD_DESCENT == 1
+	if (!d_stricmp(name.c_str(), D1_MISSION_FILENAME))
+		return mission_availability::available;
+#endif
+	return mission_file_exists(name.c_str()) ? mission_availability::available : mission_availability::unavailable;
+}
+
+}
+
+void net_udp_set_ensure_mission_available_hook(const ensure_mission_available_hook hook)
+{
+	UDP_ensure_mission_hook = hook;
+}
+
+mission_availability net_udp_ensure_mission_available(const std::string_view slug, const std::array<uint8_t, MISSION_HASH_SIZE> &sha256)
+{
+	return (UDP_ensure_mission_hook ? UDP_ensure_mission_hook : default_ensure_mission_available)(slug, sha256);
+}
+
+std::array<uint8_t, MISSION_HASH_SIZE> net_udp_current_mission_sha256()
+{
+	std::array<uint8_t, MISSION_HASH_SIZE> zero{};
+	if (!Current_mission)
+		return zero;
+	std::array<std::string, 4> candidates{{
+		Current_mission->path + ".hog",
+		Current_mission->path + ".msn",
+		Current_mission->path + ".mn2",
+#if DXX_BUILD_DESCENT == 1
+		std::string{D1_MISSION_FILENAME} + ".hog",
+#else
+		std::string{&*Current_mission->filename} + ".hog",
+#endif
+	}};
+	for (auto &name : candidates)
+	{
+		auto file = PHYSFSX_openReadBuffered_updateCase(name.data()).first;
+		if (!file)
+			continue;
+		sha256::hasher hash;
+		std::array<uint8_t, 4096> chunk;
+		for (;;)
+		{
+			const auto count = PHYSFS_readBytes(file, chunk.data(), chunk.size());
+			if (count <= 0)
+				break;
+			hash.update(std::span{chunk}.first(static_cast<std::size_t>(count)));
+		}
+		return hash.finish();
+	}
+	return zero;
+}
+
 window_event_result net_udp_follow_dedicated_mission()
 {
 	if (!multi_has_dedicated_host(Netgame) || !UDP_pending_mission)
 		return window_event_result::ignored;
-	const auto packet = std::exchange(UDP_pending_mission, std::nullopt);
-	const auto &slug = packet->mission_slug;
-	const auto mission_name = dedicated_mission_name(slug.c_str());
-	if (!Current_mission || d_stricmp(mission_name, &*Current_mission->filename))
+	const auto &slug = UDP_pending_mission->mission_slug;
+	const std::string mission_name{dedicated_mission_name(slug.c_str())};
+	const bool same_mission = Current_mission && !d_stricmp(mission_name.c_str(), &*Current_mission->filename);
+	if (!same_mission)
 	{
+		switch (net_udp_ensure_mission_available(slug, UDP_pending_mission->sha256))
+		{
+			case mission_availability::available:
+				break;
+			case mission_availability::pending:
+				return window_event_result::ignored;
+			case mission_availability::unavailable:
+				con_printf(CON_URGENT, "Server mission %s is not available", slug.c_str());
+				UDP_pending_mission.reset();
+				return window_event_result::close;
+		}
+	}
+	const auto packet = std::exchange(UDP_pending_mission, std::nullopt);
+	if (!same_mission)
+	{
+		// Unmount the previous mission's HOG before mounting the next one.
+		Current_mission.reset();
 		mission_entry_predicate predicate{};
-		predicate.filesystem_name = mission_name;
+		predicate.filesystem_name = mission_name.c_str();
 		if (const auto error = load_mission_by_name(predicate, mission_name_type::guess))
 		{
 			con_printf(CON_URGENT, "Could not load server mission %s: %s", slug.c_str(), error);
 			return window_event_result::close;
 		}
+		const auto expected = packet->sha256;
+		if (expected != std::array<uint8_t, MISSION_HASH_SIZE>{})
+			if (const auto local = net_udp_current_mission_sha256(); local != std::array<uint8_t, MISSION_HASH_SIZE>{} && local != expected)
+			{
+				con_printf(CON_URGENT, "Mission %s does not match the server's copy (SHA-256 differs)", slug.c_str());
+				return window_event_result::close;
+			}
 	}
 	if (packet->levelnum < Current_mission->last_secret_level || packet->levelnum > Current_mission->last_level)
 		return window_event_result::close;
@@ -3669,6 +3777,33 @@ void net_udp_send_vote_cast(const uint8_t option_index)
 	if (udp_packet::write_vote_cast(buf, option_index))
 		dxx_sendto(UDP_Socket[0], buf, 0, Netgame.players[0].protocol.udp.addr);
 }
+
+#if DXX_DEDICATED
+void dedicated_udp_send_notice(const int pnum, const std::string_view text)
+{
+	if (!multi_i_am_master() || !UDP_Socket[0])
+		return;
+	const udp_packet::server_notice_packet packet{udp_packet::notice_severity::info, std::string{text.substr(0, udp_packet::server_notice_max_length)}};
+	if (pnum < 0)
+		return net_udp_send_server_notice(packet);
+	if (pnum == 0 || pnum >= static_cast<int>(MAX_PLAYERS) || !dedicated_udp_is_voter(pnum))
+		return;
+	std::array<uint8_t, udp_packet::server_notice_max_size> buf;
+	if (const auto length = udp_packet::write_server_notice(buf, packet))
+		dxx_sendto(UDP_Socket[0], std::span{buf}.first(*length), 0, Netgame.players[pnum].protocol.udp.addr);
+}
+
+bool dedicated_udp_is_voter(const unsigned pnum)
+{
+	return pnum >= 1 && pnum < std::min(N_players, MAX_PLAYERS) && dedicated_udp_is_match_player(vcplayerptr(pnum)->connected);
+}
+
+void dedicated_udp_set_vote_choice(const unsigned pnum, const uint8_t choice)
+{
+	if (pnum < UDP_vote_choice.size())
+		UDP_vote_choice[pnum] = choice;
+}
+#endif
 
 void net_udp_send_server_notice(const udp_packet::server_notice_packet &packet)
 {
@@ -6213,6 +6348,12 @@ void net_udp_route_mdata(const d_level_shared_robot_info_state &robot_state, std
 			std::array<char, MAX_MESSAGE_LEN + 1> message;
 			copy_multiplayer_display_text(command->bytes.subspan(2), message);
 			chat_recipients = multi_chat_recipients(multi_chat_addressee(message.data()), origin);
+			// The dedicated server consumes map vote commands instead of relaying them.
+			if (DXX_DEDICATED && mapvote::is_vote_command(message.data()))
+			{
+				chat_recipients.reset();
+				chat_recipients.set(Player_num);
+			}
 		}
 
 		for (unsigned i = 0; i < N_players; ++i)

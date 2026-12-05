@@ -44,6 +44,7 @@ COPYRIGHT 1993-1999 PARALLAX SOFTWARE CORPORATION.  ALL RIGHTS RESERVED.
 #include "multi_authorize.h"
 #include "multiinternal.h"
 #include "net_udp_v17.h"
+#include "dedicated.h"
 #include "net_smooth.h"
 #include "object.h"
 #include "player.h"
@@ -1753,6 +1754,11 @@ static void multi_do_message(const playernum_t pnum, const multiplayer_rspan<mul
 {
 	std::array<char, MAX_MESSAGE_LEN + 1> message;
 	copy_multiplayer_display_text(cbuf.subspan<2>(), message);
+#if DXX_DEDICATED
+	// Map vote commands are consumed by the server.
+	if (dedicated_mapvote_handle_chat(pnum, message.data()))
+		return;
+#endif
 	const auto addressee = multi_chat_addressee(message.data());
 	const auto msgstart = message.data() + (addressee.empty() ? 0 : addressee.size() + 2);
 	const auto color{get_player_or_team_color(Netgame, Game_mode, pnum)};

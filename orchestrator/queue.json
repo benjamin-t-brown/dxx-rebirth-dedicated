@@ -2112,10 +2112,116 @@
         "rationale": "Vote state machine is straightforward; smart reviewer verifies edge cases in mission unload/reload and sync recovery."
       },
       "max_attempts": 3,
-      "status": "pending",
-      "attempts": 0,
+      "status": "done",
+      "attempts": 1,
       "blocked_reason": null,
-      "history": []
+      "history": [
+        {
+          "attempt": 1,
+          "started_at": "2026-12-05T07:20:02Z",
+          "finished_at": "2026-12-05T07:31:26Z",
+          "log_dir": "C:/progs/dxx-rebirth-dedicated/orchestrator/runs/P2-03/attempt_1",
+          "implementor": {
+            "runner": "claude",
+            "model": "sonnet",
+            "tier": "competent",
+            "exit_code": 0,
+            "duration_sec": 586.02,
+            "status": "DONE",
+            "summary": "Implemented UT-style map voting plus zero-disconnect mission switching. All three required scons commands pass with no warnings. The 22 runtime tests pass, including the new `test-mapvote`. A live D1 shareware start of the dedicated server reaches WaitingForPlayers. I did not run D2 live, a real vote or RTV with connected clients, or an actual client-side mission switch.\n\n- **Vote controller:** `common/main/mapvote.h` is a header-only state machine in `dcx::mapvote`, with the config knobs, `/nominate`, `/rtv`, `/vote`, `/maps`, ballot building, early lock, tie-break and rotation fallback as specified.\n  - **Ballot rules:** recent maps are excluded, and the exclusion relaxes for small pools. Tie-break is lowest ballot index.\n  - **RTV:** `rtv_threshold` is applied to the eligible player count.\n  - **RNG:** random picks use a seeded xorshift, so a given seed always produces the same ballot.\n- **SHA-256:** `common/main/sha256.h` is a new self-contained implementation, since the repo had none. It is checked against the standard test vectors.\n- **Server glue:** `similar/main/mapvote.cpp` is dedicated-only and added to the dedicated sources in `SConstruct`.\n  - **Chat routing:** vote commands are intercepted in `multi_do_message` and are not relayed to other players.\n  - **Replies:** they go out as server notices, to the sender or to everyone.\n  - **vote_cast packets:** they feed the same controller, so packet votes and chat votes share one tally.\n- **Dedicated loop:** `similar/main/dedicated.cpp` now opens the ballot at intermission, replacing the old mid-game vote. It broadcasts `vote_state` plus a readable chat summary, and rebroadcasts on vote changes and once a second.\n  - **Resolution:** it locks early on majority or resolves when the timer ends, falling back to rotation on zero votes.\n  - **Mission load:** the winner is loaded, its SHA-256 is stored in `Netgame.mission_sha256`, and the existing `change_mission` announce sends it to clients.\n  - **Config:** new keys are `vote_options_count`, `exclude_recent_maps`, `intermission_vote_sec`, `rtv_threshold`, `early_lock_threshold` and `allow_extend_current`. `vote_seconds` is kept as an alias.\n- **Client:** `net_udp_follow_dedicated_mission` now calls the pluggable `ensure_mission_available(slug, sha256)` hook, which can return available, pending or unavailable.\n  - **Hook:** the default hook checks the local filesystem. `net_udp_set_ensure_mission_available_hook` is where an Emscripten HTTP downloader plugs in; I did not write that downloader.\n  - **Switch:** on available, the client resets `Current_mission` (which unmounts the old HOG), loads the new mission, compares the SHA-256 against the server's, then calls `StartNewLevel` without disconnecting.\n- **Tests:** `common/unittest/mapvote.cpp` covers recent-map exclusion, seeded determinism, small-pool relaxation, nominations and replay, `/maps`, RTV threshold, vote changes, early lock, tie-break, plurality, zero-vote rotation fallback and SHA-256 vectors.\n\n**Behaviour changes:**\n- The default `vote_seconds` is now 20 rather than 0, so voting is on by default when there are at least two missions.\n- The admin-socket `vote` command now ends the level like an RTV.\n\nI did not touch `queue.json` or git.",
+            "files_changed": [
+              "common/main/mapvote.h",
+              "common/main/sha256.h",
+              "common/main/dedicated.h",
+              "common/main/net_udp.h",
+              "common/unittest/mapvote.cpp",
+              "similar/main/mapvote.cpp",
+              "similar/main/dedicated.cpp",
+              "similar/main/net_udp.cpp",
+              "similar/main/multi.cpp",
+              "SConstruct"
+            ],
+            "checks_run": [
+              {
+                "command": "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres dedicated=1 lto=0 builddir=build-dedicated",
+                "passed": true,
+                "notes": "D1X and D2X dedicated binaries built with no warnings."
+              },
+              {
+                "command": "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0",
+                "passed": true,
+                "notes": "D1X and D2X SDL2 builds succeeded with no warnings or errors."
+              },
+              {
+                "command": "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0 register_runtime_test_link_targets=1 check",
+                "passed": true,
+                "notes": "22 runtime tests passed (\"No errors detected\"), including the new test-mapvote."
+              },
+              {
+                "command": "build-dedicated/d1x-rebirth/d1x-dedicated.exe -hogdir shareware-data/d1 (8s smoke run)",
+                "passed": true,
+                "notes": "Loaded game data, loaded descent level 1, reached WaitingForPlayers on UDP port 42424."
+              }
+            ],
+            "blocked_reason": null,
+            "error": null
+          },
+          "reviewer": {
+            "runner": "claude",
+            "model": "sonnet",
+            "tier": "smart",
+            "exit_code": 0,
+            "duration_sec": 98.03,
+            "verdict": "APPROVE",
+            "summary": "I re-ran all three verification commands and each exits 0. The SDL2 build output contains no warnings. The check target ran the new test-mapvote plus the existing runtime tests, and every test ended with \"No errors detected\". I live-started both the D1X and D2X dedicated servers against the shareware data. D1X loaded descent level 1 and D2X loaded d2demo level 1, and both reached WaitingForPlayers. The vote controller in mapvote.h is a pure, header-only state machine covering all required commands and rules. The server glue and dedicated loop wire it into chat, vote_cast packets, the vote_state broadcast and the change_mission announce. The client change_mission handler calls the ensure_mission_available hook, drops the old mission (its HOG unmounts), loads the new one, and calls StartNewLevel without disconnecting. The server also hashes the mission file with the new sha256.h and puts the hash into Netgame.mission_sha256. I found no critical or major defects. The weak spot is that nothing exercised a real vote, RTV or client-side switch, so the glue is checked by code review only.",
+            "acceptance_checks": [
+              {
+                "criterion": "MapVote handles /nominate, /rtv, /vote, /maps, recent-map exclusion, early majority lock, deterministic tie-breaking, and rotation fallback.",
+                "passed": true,
+                "evidence": "common/main/mapvote.h implements all of these. handle_chat parses /maps, /nominate, /rtv and /vote. begin_ballot excludes the current and recent maps and relaxes the exclusion for small pools. early_lock needs a strict leader at 0.60 of eligible voters. resolve breaks ties by lowest ballot index and falls back to rotation on zero votes. Random picks come from a seeded xorshift32 Fisher-Yates shuffle. The unit tests cover each of these."
+              },
+              {
+                "criterion": "Server broadcasts upid::vote_state during intermission and transitions seamlessly via upid::change_mission.",
+                "passed": true,
+                "evidence": "similar/main/dedicated.cpp opens the ballot at intermission and calls net_udp_send_vote_state plus a chat summary. It rebroadcasts on vote changes and once a second, then calls finish_vote on early lock, timeout or no players left. After that it goes through loading_mission to load_rotation_level, which sets Netgame.mission_sha256 and sends the existing dedicated_udp_announce_level change_mission packet (slug, level, sha256, mode flags). Chat commands are consumed by the server: multi_do_message and net_udp_route_mdata keep them from being relayed to other players. A live D1X and D2X startup reached WaitingForPlayers."
+              },
+              {
+                "criterion": "Clients handle upid::change_mission cleanly: unload old mission HOG, invoke ensure_mission_available hook, load new level, resume without disconnecting.",
+                "passed": true,
+                "evidence": "net_udp_follow_dedicated_mission in net_udp.cpp calls net_udp_ensure_mission_available, whose hook can return available, pending or unavailable. On available it calls Current_mission.reset(), and ~Mission removes the HOG from the search path for non-builtin missions. It then runs load_mission_by_name, compares the SHA-256, checks the level bounds, and calls StartNewLevel with no disconnect. net_udp_set_ensure_mission_available_hook is the plug-in point for an Emscripten downloader. Only reading the code backs this up; no client-side switch was run."
+              },
+              {
+                "criterion": "Boost.Test unit tests thoroughly test MapVote state machine; D1X, D2X, dedicated, and test targets all pass.",
+                "passed": true,
+                "evidence": "common/unittest/mapvote.cpp has 15 test cases (sha256_vectors, ballot_excludes_recent_and_current, ballot_same_seed_is_deterministic, small_pool_relaxes_recent_exclusion, nominations_and_replay, maps_command_lists_pool, rtv_threshold, vote_changing, vote_requires_open_ballot, early_lock, tie_break_lowest_index, plurality_winner, zero_votes_use_rotation, single_map_pool_offers_replay, ballot_summary_is_printable_and_short). It is registered in SConstruct. The check command output shows 'No errors detected' for every test. The dedicated and sdl2 builds exit 0 with no warnings."
+              }
+            ],
+            "issues": [
+              {
+                "severity": "minor",
+                "file": "similar/main/net_udp.cpp",
+                "description": "net_udp_current_mission_sha256 hashes the first candidate file it finds among path.hog, path.msn, path.mn2 and the builtin hog. For a non-builtin mission with a .msn but no matching .hog, it hashes only the .msn text rather than the actual HOG. The comparison is self-consistent between server and client, but it is weak integrity proof.",
+                "required_fix": "Optional: prefer hashing the mission's HOG, or hash all files that define the mission."
+              },
+              {
+                "severity": "minor",
+                "file": "similar/main/net_udp.cpp",
+                "description": "net_udp_follow_dedicated_mission calls Current_mission.reset() before load_mission_by_name. If the load or the SHA-256 check fails, the client has no mission and closes. This is acceptable because it already disconnects on that path, but it is not recoverable.",
+                "required_fix": "Optional: keep the old mission until the new one loads, or show a clear error before closing."
+              },
+              {
+                "severity": "minor",
+                "file": "similar/main/mapvote.cpp",
+                "description": "The dedicated glue (chat routing, vote_cast tally, change_mission handling) has no automated test. Only the pure controller is unit-tested. A real multi-client vote, RTV or mission switch was not run.",
+                "required_fix": "Optional: add an integration or scripted-client test in a later phase, and run a live multi-mission vote."
+              }
+            ],
+            "blocked_reason": null,
+            "error": null
+          }
+        }
+      ],
+      "total_duration_sec": 684.5
     },
     {
       "id": "P2-04",

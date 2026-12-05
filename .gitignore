@@ -7,6 +7,8 @@
 /build
 /build-dedicated
 /build-wasm
+/build-tests
+/build-tests-memdebug
 /shareware-data/
 
 # Packages #

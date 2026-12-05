@@ -666,6 +666,25 @@ AgentExecutor = Callable[
 ]
 
 
+def resolve_executable_path(executable: str) -> str | None:
+    """Resolve CLI executable path, unwrapping Windows npm .cmd shims to native .exe when available."""
+    found = shutil.which(executable)
+    if found is None:
+        return None
+    if os.name == "nt" and found.lower().endswith((".cmd", ".bat")):
+        try:
+            cmd_path = Path(found)
+            text = cmd_path.read_text(encoding="utf-8", errors="replace")
+            match = re.search(r'"%dp0%\\([^"]+\.exe)"\s+%\*', text, flags=re.IGNORECASE)
+            if match:
+                candidate = (cmd_path.parent / match.group(1)).resolve()
+                if candidate.is_file():
+                    return str(candidate)
+        except OSError:
+            pass
+    return found
+
+
 def default_agent_executor(
     resolved: ResolvedModel,
     models_cfg: dict[str, Any],
@@ -698,7 +717,8 @@ def default_agent_executor(
         prompt_path=prompt_path,
     )
 
-    if shutil.which(resolved.executable) is None:
+    resolved_exe = resolve_executable_path(resolved.executable)
+    if resolved_exe is None:
         err = f"Executable '{resolved.executable}' not found on PATH."
         stderr_path.write_text(err + "\n", encoding="utf-8")
         return AgentInvocationResult(
@@ -711,12 +731,13 @@ def default_agent_executor(
             command=cmd,
             duration_sec=0.0,
         )
+    cmd[0] = resolved_exe
 
     child_env = os.environ.copy()
     if os.name == "nt":
-        ucrt_bin = Path(r"C:\progs\msys2\ucrt64\bin")
-        if ucrt_bin.is_dir() and str(ucrt_bin).lower() not in child_env.get("PATH", "").lower():
-            child_env["PATH"] = f"{ucrt_bin};{child_env.get('PATH', '')}"
+        for ucrt_bin in (Path(r"C:\progs\msys2\ucrt64\bin"), Path(r"C:\msys64\ucrt64\bin")):
+            if ucrt_bin.is_dir() and str(ucrt_bin).lower() not in child_env.get("PATH", "").lower():
+                child_env["PATH"] = f"{ucrt_bin};{child_env.get('PATH', '')}"
 
     stdin_payload = None if resolved.runner == "agy" else prompt
     started = dt.datetime.now(dt.timezone.utc)
@@ -1081,6 +1102,20 @@ def run_single_task(
 
         git_status_before = git_capture(repo_root, ["status", "--short"])
         git_diff_stat = git_capture(repo_root, ["diff", "--stat"])
+        if not git_diff_stat:
+            recent_commits = git_capture(repo_root, ["log", "-n", "5", "--pretty=%H %s"])
+            needle = f"wip({task['id'].lower()})"
+            for line in recent_commits.splitlines():
+                parts = line.split(" ", 1)
+                if len(parts) == 2 and needle in parts[1].lower():
+                    wip_sha = parts[0]
+                    wip_stat = git_capture(repo_root, ["show", "--stat", "--format=%h %s", wip_sha])
+                    if wip_stat:
+                        git_diff_stat = (
+                            f"(working tree has no additional diff; task implementation is in WIP commit {wip_sha[:9]} — "
+                            f"inspect with `git show {wip_sha[:9]}`)\n{wip_stat}"
+                        )
+                    break
 
         print(
             f"{paint(f'[REVIEW {attempt_num}/{max_attempts}]', ANSI_CYAN)} "

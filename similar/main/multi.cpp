@@ -1009,7 +1009,7 @@ static void multi_compute_kill(const d_robot_info_array &Robot_info, const imobj
 		HUD_init_message(HM_MULTI, "%s %s %s!", name0, TXT_KILLED, name1);
 	}
 
-	if (Netgame.KillGoal>0)
+	if (Netgame.KillGoal > 0 && !multi_has_dedicated_host(Netgame))
 	{
 		const auto TheGoal = Netgame.KillGoal * 5;
 		if ((+(Game_mode & GM_TEAM)
@@ -1078,7 +1078,7 @@ window_event_result multi_do_frame()
 	if (Network_status == network_state::playing)
 	{
 		// Send out inventory three times per second
-		if (timer_query() >= last_inventory_time + (F1_0/3))
+		if (!DXX_DEDICATED && timer_query() >= last_inventory_time + (F1_0/3))
 		{
 			multi_send_player_inventory(multiplayer_data_priority::_0);
 			last_inventory_time = timer_query();
@@ -1098,7 +1098,8 @@ window_event_result multi_do_frame()
 		multi_check_robot_timeout();
 	}
 
-	multi::dispatch->do_protocol_frame(0, 1);
+	if (!DXX_DEDICATED)
+		multi::dispatch->do_protocol_frame(0, 1);
 
 	return multi_quit_game ? window_event_result::close : window_event_result::handled;
 }
@@ -4357,7 +4358,7 @@ void multi_do_capture_bonus(const playernum_t pnum)
 	player_info.net_kills_total += 5;
 	player_info.KillGoalCount += 5;
 
-	if (Netgame.KillGoal>0)
+	if (Netgame.KillGoal > 0 && !multi_has_dedicated_host(Netgame))
 	{
 		TheGoal=Netgame.KillGoal*5;
 
@@ -4433,7 +4434,7 @@ void multi_do_orb_bonus(const playernum_t pnum, const multiplayer_rspan<multipla
 	player_info.net_kills_total%=1000;
 	player_info.KillGoalCount %= 1000;
 
-	if (Netgame.KillGoal>0)
+	if (Netgame.KillGoal > 0 && !multi_has_dedicated_host(Netgame))
 	{
 		TheGoal=Netgame.KillGoal*5;
 

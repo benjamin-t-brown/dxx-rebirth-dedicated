@@ -142,6 +142,9 @@ struct CArg : prohibit_void_ptr<>
 #endif
 	std::string SysMissionDir;
 	std::string SysHogDir;
+#if DXX_DEDICATED
+	std::string SysServerConfig;
+#endif
 	std::string SysPilot;
 	std::string SysRecordDemoNameTemplate;
 	std::string MplUdpHostAddr;

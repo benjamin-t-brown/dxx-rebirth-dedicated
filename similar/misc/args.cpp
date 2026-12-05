@@ -219,6 +219,10 @@ static void ReadCmdArgs(Inilist &ini, Arglist &&Args)
 			CGameArg.SysRenderZoomAdjustment = arg_integer(pp, end);
 		else if (!d_stricmp(p, "-hogdir"))
 			CGameArg.SysHogDir = arg_string(pp, end);
+#if DXX_DEDICATED
+		else if (!d_stricmp(p, "-server-config"))
+			CGameArg.SysServerConfig = arg_string(pp, end);
+#endif
 #if PHYSFS_VER_MAJOR >= 2
 		else if (!d_stricmp(p, "-add-missions-dir"))
 			CGameArg.SysMissionDir = arg_string(pp, end);

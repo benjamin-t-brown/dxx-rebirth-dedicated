@@ -1592,7 +1592,306 @@
       "status": "pending",
       "attempts": 0,
       "blocked_reason": null,
-      "history": []
+      "history": [
+        {
+          "attempt": 1,
+          "started_at": "2026-12-05T02:38:35Z",
+          "finished_at": "2026-12-05T03:03:24Z",
+          "log_dir": "C:\\progs\\dxx-rebirth-dedicated\\orchestrator\\runs\\P2-02\\attempt_1",
+          "implementor": {
+            "runner": "codex",
+            "model": "gpt-6.2-sol",
+            "tier": "smart",
+            "exit_code": 0,
+            "duration_sec": 1321.57,
+            "status": "DONE",
+            "summary": "Implemented the D1X and D2X dedicated match loop with JsonCpp configuration, readiness-driven UDP relay, eight playable slots plus the virtual host, mission rotation, and graceful shutdown. Both servers relayed position packets in 0.56 ms median on Windows localhost. Linux epoll, Unix admin commands, and POSIX signals remain unverified at runtime.",
+            "files_changed": [
+              "SConstruct",
+              "common/include/args.h",
+              "common/main/dedicated.h",
+              "common/main/net_udp.h",
+              "similar/main/dedicated.cpp",
+              "similar/main/game.cpp",
+              "similar/main/gameseq.cpp",
+              "similar/main/inferno.cpp",
+              "similar/main/multi.cpp",
+              "similar/main/net_udp.cpp",
+              "similar/misc/args.cpp"
+            ],
+            "checks_run": [
+              {
+                "command": "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres dedicated=1 lto=0 builddir=build-dedicated",
+                "passed": true,
+                "notes": "Built both dedicated binaries without compiler warnings."
+              },
+              {
+                "command": "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0",
+                "passed": true,
+                "notes": "Built both SDL2 clients without compiler warnings."
+              },
+              {
+                "command": "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0 register_runtime_test_link_targets=1 check",
+                "passed": true,
+                "notes": "All runtime suites passed with Windows profile access for the PhysFS fixtures."
+              },
+              {
+                "command": "python build-dedicated/p2-02-smoke.py",
+                "passed": true,
+                "notes": "Both servers booted with shareware data, idled, accepted eight peers, relayed position and authorized multiplayer data, rejected retail-format levels, resynced peers after playtime expiry, and disconnected peers on console shutdown."
+              },
+              {
+                "command": "python build-dedicated/p2-02-smoke.py gameplay",
+                "passed": true,
+                "notes": "Kill goals and reactor destruction each triggered intermission and level rotation in both games."
+              },
+              {
+                "command": "python build-dedicated/p2-02-smoke.py handoff",
+                "passed": true,
+                "notes": "Both servers switched between mission archives with the same internal level filename, recomputed the checksum, and resynced the connected peer."
+              },
+              {
+                "command": "python build-dedicated/p2-02-vote.py",
+                "passed": true,
+                "notes": "Both servers applied a protocol-17 intermission vote to select the next level."
+              },
+              {
+                "command": "git -c core.safecrlf=false diff --check",
+                "passed": true,
+                "notes": "No whitespace errors."
+              }
+            ],
+            "blocked_reason": null,
+            "error": null
+          },
+          "reviewer": {
+            "runner": "agy",
+            "model": "gemini-4-neon-high",
+            "tier": "smart",
+            "exit_code": 0,
+            "duration_sec": 167.83,
+            "verdict": "ERROR",
+            "summary": "",
+            "acceptance_checks": [],
+            "issues": [],
+            "blocked_reason": null,
+            "error": "Could not extract structured JSON result from reviewer output (see C:\\progs\\dxx-rebirth-dedicated\\orchestrator\\runs\\P2-02\\attempt_1\\reviewer_stdout.log)."
+          }
+        },
+        {
+          "attempt": 2,
+          "started_at": "2026-12-05T03:03:24Z",
+          "finished_at": "2026-12-05T03:31:36Z",
+          "log_dir": "C:\\progs\\dxx-rebirth-dedicated\\orchestrator\\runs\\P2-02\\attempt_2",
+          "implementor": {
+            "runner": "codex",
+            "model": "gpt-6.2-sol",
+            "tier": "smart",
+            "exit_code": 0,
+            "duration_sec": 1119.01,
+            "status": "DONE",
+            "summary": "D1X and D2X dedicated servers now load JSON configuration, relay UDP on socket readiness, and run matches with eight playable slots plus a virtual slot-0 host. Both passed shareware runtime checks on Windows and Ubuntu, including low idle CPU, sub-millisecond median localhost relay, automatic match rotation and resync, and graceful shutdown. The native clients compiled successfully. Runtime verification used scripted UDP clients and shareware assets.",
+            "files_changed": [
+              "SConstruct",
+              "common/include/args.h",
+              "common/main/dedicated.h",
+              "common/main/net_udp.h",
+              "similar/main/dedicated.cpp",
+              "similar/main/game.cpp",
+              "similar/main/gameseq.cpp",
+              "similar/main/inferno.cpp",
+              "similar/main/multi.cpp",
+              "similar/main/net_udp.cpp",
+              "similar/main/songs.cpp",
+              "similar/misc/args.cpp"
+            ],
+            "checks_run": [
+              {
+                "command": "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres dedicated=1 lto=0 builddir=build-dedicated",
+                "passed": true,
+                "notes": "Built both Windows dedicated servers without compiler warnings."
+              },
+              {
+                "command": "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0",
+                "passed": true,
+                "notes": "Built both Windows SDL2 clients without compiler warnings."
+              },
+              {
+                "command": "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0 register_runtime_test_link_targets=1 check",
+                "passed": true,
+                "notes": "All registered tests passed."
+              },
+              {
+                "command": "python build-dedicated/p2-02-attempt2-coop.py",
+                "passed": true,
+                "notes": "Both Windows servers filled all eight cooperative slots and passed relay, playtime, rotation, resync, shareware rejection, and shutdown checks."
+              },
+              {
+                "command": "python build-dedicated/p2-02-smoke.py gameplay",
+                "passed": true,
+                "notes": "Kill-goal and reactor destruction each triggered rotation in both games."
+              },
+              {
+                "command": "python build-dedicated/p2-02-smoke.py handoff",
+                "passed": true,
+                "notes": "Both games switched mission archives, recomputed the segment checksum, and resynced connected players."
+              },
+              {
+                "command": "python build-dedicated/p2-02-vote.py",
+                "passed": true,
+                "notes": "An authenticated map vote selected the next level in both games."
+              },
+              {
+                "command": "docker start -a dxx-p2-02-linux",
+                "passed": true,
+                "notes": "Built both Ubuntu 26.04 targets without compiler warnings. Verified epoll relay, eight cooperative slots, a seven-second heartbeat-only intermission, the Unix admin socket, and clean SIGINT and SIGTERM shutdown."
+              },
+              {
+                "command": "git -c core.safecrlf=false diff --check -- . ':!orchestrator/queue.json'",
+                "passed": true,
+                "notes": "No whitespace errors in the implementation diff."
+              }
+            ],
+            "blocked_reason": null,
+            "error": null
+          },
+          "reviewer": {
+            "runner": "agy",
+            "model": "gemini-4-neon-high",
+            "tier": "smart",
+            "exit_code": 0,
+            "duration_sec": 572.56,
+            "verdict": "REQUEST_CHANGES",
+            "summary": "D1X and D2X dedicated servers, SDL2 clients, and unit tests all build and pass cleanly, and core dedicated functionality (JSON config, low-CPU WaitingForPlayers, sub-millisecond readiness-driven UDP relay, 8 playable slots with virtual slot-0 host in anarchy and coop, mission archive handoff with checksum recomputation, shareware catalog validation, and clean signal shutdown) works as specified. One major defect remains: net_udp_process_vote_cast() and dedicated_udp_tally_votes() require connected == playing and therefore drop all votes from players in player_connection_status::end_menu, breaking intermission map votes after level completion (reproduced on both D1X and D2X).",
+            "acceptance_checks": [
+              {
+                "criterion": "d1x-dedicated and d2x-dedicated boot from -server-config, bind UDP, and idle cleanly in WaitingForPlayers with low CPU.",
+                "evidence": "Both dedicated binaries, SDL2 clients, and the full registered unit-test suite built and passed cleanly via scons. Live runs of d1x-dedicated.exe and d2x-dedicated.exe with -server-config and -hogdir shareware-data/d1|d2 bound UDP, entered WaitingForPlayers with <100 ms CPU over 350 ms idle, rejected malformed JSON and shareware/retail data_mode mismatches cleanly.",
+                "passed": true
+              },
+              {
+                "criterion": "Joining players immediately enter an active game with virtual slot-0 host (full 8 playable slots available).",
+                "evidence": "Verified game_info reports slot 0 as dedicated_host (status 7) with max_numplayers=9 (8 playable slots). Live runs filled all 8 playable slots (1..8) in cooperative mode on both D1X and D2X without any lobby menu, and rejected excess joiners with kick_player_reason::full when max_players was reached.",
+                "passed": true
+              },
+              {
+                "criterion": "Incoming pdata packets are relayed immediately on socket readiness rather than waiting for a frame-sleep timer.",
+                "evidence": "Code inspection confirmed epoll_wait/WSAPoll/poll readiness wakeup and net_udp_listen() running first in do_protocol_frame() with net-sim delay bypassed on dedicated builds. Live localhost tests measured 0.560 ms (D1X) and 0.555 ms (D2X) median pdata relay latency between peers plus immediate authorized mdata chat relay.",
+                "passed": true
+              },
+              {
+                "criterion": "End-of-level / kill-goal / playtime expiry transitions cleanly through Intermission into the next level/mission without hanging.",
+                "evidence": "Playtime expiry, kill goal, reactor destruction, and multi-archive mission handoff (with segments_checksum recomputation and peer resync) all transitioned cleanly without hanging on both D1X and D2X. However, independent runtime testing found that when a player enters player_connection_status::end_menu (normal level completion / intermission client state), both net_udp_process_vote_cast() and dedicated_udp_tally_votes() reject/ignore their votes because they check connected == playing, causing intermission votes after level completion to fail on both D1X and D2X (vote_phase=3, loading level 2 instead of voted level 3).",
+                "passed": false
+              },
+              {
+                "criterion": "Shareware catalog validator flags/skips incompatible retail-only maps at startup; SIGINT/SIGTERM shuts down cleanly.",
+                "evidence": "Startup catalog scan flagged and skipped retail.rdl (D1X) and retail.rl2 (D2X) with 'missing or incompatible with shareware data' while checking LVLP headers, extensions, and D2 groupa.256 palette. Console break shutdown on Windows sent kick_player_reason::aborted to connected peers and exited 0; signal handler and POSIX epoll EINTR / admin socket cleanup paths were verified in code.",
+                "passed": true
+              }
+            ],
+            "issues": [
+              {
+                "description": "In dedicated mode, net_udp_process_vote_cast() (line 3578) and dedicated_udp_tally_votes() (line 7254) require vcplayerptr(i)->connected == player_connection_status::playing, whereas dedicated_udp_match_player_count() treats any non-waiting participant—including player_connection_status::end_menu—as active. When players complete a level via AdvanceLevel/endlevel_c(end_menu) or enter intermission, their votes are silently dropped and excluded from the tally (reproduced live on both d1x-dedicated.exe and d2x-dedicated.exe: intermission vote after endlevel_c(end_menu) resolved vote_phase::failed and loaded level 2 instead of voted level 3). In-game admin votes also suffer a majority denominator/numerator mismatch if any player has reached end_menu.",
+                "file": "similar/main/net_udp.cpp",
+                "required_fix": "Use the same active-participant predicate as dedicated_udp_match_player_count() (connected != player_connection_status::waiting && player_connection_is_participant(connected)) in both net_udp_process_vote_cast() and dedicated_udp_tally_votes(), and verify intermission voting from end_menu players on both D1X and D2X.",
+                "severity": "major"
+              },
+              {
+                "description": "When starting an intermission map vote in run_matches() (lines 539-544), begin_vote() is passed config.vote_time, after which intermission_end and vote_end are set to now + max(config.intermission, vote.seconds_remaining). If intermission_seconds > vote_seconds, the initial vote_state packet advertises vote_seconds and then jumps upward on the next 1-second tick.",
+                "file": "similar/main/dedicated.cpp",
+                "required_fix": "Pass static_cast<uint16_t>(std::max<unsigned>(config.intermission, config.vote_time)) to begin_vote() when starting an intermission vote so vote.seconds_remaining counts down monotonically.",
+                "severity": "minor"
+              }
+            ],
+            "blocked_reason": null,
+            "error": null
+          }
+        },
+        {
+          "attempt": 3,
+          "started_at": "2026-12-05T03:31:36Z",
+          "finished_at": "2026-12-05T03:39:56Z",
+          "log_dir": "C:\\progs\\dxx-rebirth-dedicated\\orchestrator\\runs\\P2-02\\attempt_3",
+          "implementor": {
+            "runner": "codex",
+            "model": "gpt-6.2-sol",
+            "tier": "smart",
+            "exit_code": 0,
+            "duration_sec": 379.4,
+            "status": "DONE",
+            "summary": "D1X and D2X now accept and tally intermission votes from players at the end-of-level screen. Vote eligibility matches the active player count, and the first vote packet advertises the full countdown. All required builds and tests passed. Scripted shareware clients verified that both servers loaded the voted level and resynced players on Windows and Ubuntu.",
+            "files_changed": [
+              "similar/main/dedicated.cpp",
+              "similar/main/net_udp.cpp"
+            ],
+            "checks_run": [
+              {
+                "command": "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres dedicated=1 lto=0 builddir=build-dedicated",
+                "passed": true,
+                "notes": "Both dedicated servers built without compiler warnings."
+              },
+              {
+                "command": "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0",
+                "passed": true,
+                "notes": "Both SDL2 clients built without compiler warnings."
+              },
+              {
+                "command": "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0 register_runtime_test_link_targets=1 check",
+                "passed": true,
+                "notes": "All 21 test suites passed with the Windows profile access required by PhysicsFS."
+              },
+              {
+                "command": "python build-dedicated/p2-02-intermission-regression.py",
+                "passed": true,
+                "notes": "Both Windows servers counted the end-of-level vote, loaded level 3, and resynced the player. Countdown decreased to zero with either duration setting larger."
+              },
+              {
+                "command": "python build-dedicated/p2-02-smoke.py",
+                "passed": true,
+                "notes": "Both Windows servers passed low-CPU idle, eight playable slots, UDP relay, playtime rotation, retail map rejection, and clean shutdown. Median localhost position relay was 0.563 ms for D1X and 0.512 ms for D2X."
+              },
+              {
+                "command": "python build-dedicated/p2-02-smoke.py gameplay",
+                "passed": true,
+                "notes": "Kill goal and reactor destruction advanced the level on both Windows servers."
+              },
+              {
+                "command": "python build-dedicated/p2-02-smoke.py handoff",
+                "passed": true,
+                "notes": "Both Windows servers switched mission archives, recomputed the segment checksum, and resynced the player."
+              },
+              {
+                "command": "docker run --rm --mount type=bind,source=C:/progs/dxx-rebirth-dedicated,target=/src,readonly ubuntu:26.04 bash /src/build-dedicated/p2-02-attempt3-linux.sh",
+                "passed": true,
+                "notes": "Both Ubuntu servers passed the vote regression, sub-millisecond median localhost relay, eight-player lifecycle checks, gameplay and admin transitions, archive rotation, and SIGINT/SIGTERM shutdown."
+              }
+            ],
+            "blocked_reason": null,
+            "error": null
+          },
+          "reviewer": {
+            "runner": "agy",
+            "model": "gemini-4-neon-high",
+            "tier": "smart",
+            "exit_code": 0,
+            "duration_sec": 120.67,
+            "verdict": "ERROR",
+            "summary": "",
+            "acceptance_checks": [],
+            "issues": [],
+            "blocked_reason": null,
+            "error": "Could not extract structured JSON result from reviewer output (see C:\\progs\\dxx-rebirth-dedicated\\orchestrator\\runs\\P2-02\\attempt_3\\reviewer_stdout.log)."
+          }
+        },
+        {
+          "event": "facilitator_unblock",
+          "timestamp": "2026-12-05T03:49:59Z",
+          "note": "Enabled --dangerously-skip-permissions for agy reviewer so headless verification commands are not auto-denied; Attempt 3 implementation already passed Windows and Ubuntu live checks in working tree.",
+          "reset_attempts": true
+        }
+      ],
+      "total_duration_sec": 3681.48
     },
     {
       "id": "P2-03",

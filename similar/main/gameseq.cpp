@@ -26,6 +26,7 @@ COPYRIGHT 1993-1999 PARALLAX SOFTWARE CORPORATION.  ALL RIGHTS RESERVED.
 #include "dxxsconf.h"
 #include <cctype>
 #include <utility>
+#include <vector>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -41,6 +42,7 @@ COPYRIGHT 1993-1999 PARALLAX SOFTWARE CORPORATION.  ALL RIGHTS RESERVED.
 
 #include "inferno.h"
 #include "game.h"
+#include "dedicated.h"
 #include "player.h"
 #include "key.h"
 #include "object.h"
@@ -432,6 +434,18 @@ static void gameseq_init_network_players(const d_robot_info_array &Robot_info, o
 	ConsoleObject = &Objects.front();
 	unsigned j{0}, k = 0;
 	const auto multiplayer_coop{+(Game_mode & GM_MULTI_COOP)};
+	const auto dedicated_host = +(Game_mode & GM_MULTI) && multi_has_dedicated_host(Netgame);
+	std::vector<objnum_t> alternate_coop_starts;
+	const auto add_start = [&](const vmobjptridx_t &o) {
+		o->type = object_type::OBJ_PLAYER;
+		auto &pi = Player_init[k];
+		pi.pos = o->pos;
+		pi.orient = o->orient;
+		pi.segnum = o->segnum;
+		vmplayerptr(k)->objnum = o;
+		set_player_id(o, k);
+		++k;
+	};
 #if DXX_BUILD_DESCENT == 2
 	const auto remove_thief = Netgame.ThiefModifierFlags & ThiefModifier::Absent;
 	const auto multiplayer{+(Game_mode & GM_MULTI)};
@@ -443,21 +457,12 @@ static void gameseq_init_network_players(const d_robot_info_array &Robot_info, o
 		const auto type = o->type;
 		if (type == object_type::OBJ_PLAYER || type == object_type::OBJ_GHOST || type == object_type::OBJ_COOP)
 		{
-			if (likely(k < Player_init.size()) &&
-				multiplayer_coop
-				? (j == 0 || type == object_type::OBJ_COOP)
-				: (type == object_type::OBJ_PLAYER || type == object_type::OBJ_GHOST)
-			)
-			{
-				o->type=object_type::OBJ_PLAYER;
-				auto &pi = Player_init[k];
-				pi.pos = o->pos;
-				pi.orient = o->orient;
-				pi.segnum = o->segnum;
-				vmplayerptr(k)->objnum = o;
-				set_player_id(o, k);
-				k++;
-			}
+			const bool preferred_start = multiplayer_coop ? j == 0 || type == object_type::OBJ_COOP
+				: type != object_type::OBJ_COOP;
+			if (k < Player_init.size() && preferred_start)
+				add_start(o);
+			else if (dedicated_host && multiplayer_coop && !preferred_start)
+				alternate_coop_starts.push_back(o);
 			else
 				obj_delete(LevelUniqueObjectState, Segments, o);
 			j++;
@@ -475,26 +480,38 @@ static void gameseq_init_network_players(const d_robot_info_array &Robot_info, o
 		}
 #endif
 	}
-	/* A dedicated host holds slot 0 without playing, so MAX_PLAYABLE_PLAYERS
-	 * playable players need one more start than the level provides.  Generate
-	 * it the same way as missing cooperative starts.
-	 */
-	const auto dedicated_host = +(Game_mode & GM_MULTI) && multi_has_dedicated_host(Netgame);
+	const unsigned required_playable_starts = Netgame.max_numplayers - dedicated_host;
+	for (const auto objnum : alternate_coop_starts)
+	{
+		const auto o = vmobjptridx(objnum);
+		if (k < required_playable_starts)
+			add_start(o);
+		else
+			obj_delete(LevelUniqueObjectState, Segments, o);
+	}
 	if (multiplayer_coop || dedicated_host)
 	{
-	const unsigned total_required_num_starts = Netgame.max_numplayers;
-	if (k < total_required_num_starts)
-	{
-		con_printf(CON_NORMAL, "Insufficient starts found in mission \"%s\" level %u (need %u, found %u).  Generating extra starts...", Current_mission->path.c_str(), Current_level_num, total_required_num_starts, k);
-		/*
-		 * First, try displacing the starts within the existing segment.
-		 */
-		const unsigned preplaced_starts = k;
-		k = generate_extra_starts_by_displacement_within_segment(preplaced_starts, total_required_num_starts);
-		con_printf(CON_NORMAL, "Generated %u starts by displacement within the original segment.", k - preplaced_starts);
+		if (k < required_playable_starts)
+		{
+			con_printf(CON_NORMAL, "Insufficient starts found in mission \"%s\" level %u (need %u, found %u).  Generating extra starts...", Current_mission->path.c_str(), Current_level_num, required_playable_starts, k);
+			const unsigned preplaced_starts = k;
+			k = generate_extra_starts_by_displacement_within_segment(preplaced_starts, required_playable_starts);
+			con_printf(CON_NORMAL, "Generated %u starts by displacement within the original segment.", k - preplaced_starts);
+		}
 	}
-	else
-		con_printf(CON_NORMAL, "Found %u cooperative starts in mission \"%s\" level %u.", k, Current_mission->path.c_str(), Current_level_num);
+	if (dedicated_host && k)
+	{
+		// A virtual host can share a start. If a map has too little room
+		// for displaced starts, reuse valid positions for its extra ships.
+		const unsigned existing_starts = k;
+		while (k < Netgame.max_numplayers)
+		{
+			const auto &source = *Objects.vcptr(vcplayerptr(k % existing_starts)->objnum);
+			const auto copy = obj_create_copy(source, vmsegptridx(source.segnum));
+			if (copy == object_none)
+				break;
+			add_start(copy);
+		}
 	}
 	if (dedicated_host && k > 1)
 	{
@@ -527,7 +544,8 @@ void gameseq_remove_unused_players(const d_robot_info_array &Robot_info)
 		{
 			const auto connected = vcplayerptr(i)->connected;
 			/* The start held by a dedicated host is never a playable ship. */
-			if ((connected == player_connection_status::disconnected || connected == player_connection_status::dedicated_host || i >= N_players) && i != Player_num)
+			if ((connected == player_connection_status::disconnected || connected == player_connection_status::dedicated_host ||
+				(DXX_DEDICATED && connected == player_connection_status::waiting) || i >= N_players) && i != Player_num)
 			{
 				multi_make_player_ghost(i);
 			}
@@ -1075,8 +1093,13 @@ void LoadLevel(int level_num,int page_in_textures)
 	assert(level_num <= Current_mission->last_level && level_num >= Current_mission->last_secret_level && level_num != 0);
 	const d_fname &level_name = get_level_file(level_num);
 #if DXX_BUILD_DESCENT == 1
-	if (!load_level(level_name))
-		Current_level_num=level_num;
+	if (const auto result = load_level(level_name))
+	{
+		if constexpr (DXX_DEDICATED)
+			Error("Could not load level file <%s>, error = %d", static_cast<const char *>(level_name), result);
+	}
+	else
+		Current_level_num = level_num;
 
 	gr_use_palette_table( "palette.256" );
 #elif DXX_BUILD_DESCENT == 2
@@ -1097,14 +1120,16 @@ void LoadLevel(int level_num,int page_in_textures)
 #endif
 
 #if DXX_USE_EDITOR
-	if (!EditorWindow)
+	if (!EditorWindow && !DXX_DEDICATED)
+#else
+	if (!DXX_DEDICATED)
 #endif
 	{
 		gr_set_default_canvas();
 		show_boxed_message(*grd_curcanv, TXT_LOADING);
 		gr_flip();
 	}
-#ifdef RELEASE
+#if defined(RELEASE) && !DXX_DEDICATED
 	timer_delay(F1_0);
 #endif
 
@@ -1811,6 +1836,16 @@ static window_event_result (AdvanceLevel)(
 #endif
 	)
 {
+#if DXX_DEDICATED
+	dedicated_request_intermission();
+	return window_event_result::handled;
+#endif
+	if (+(Game_mode & GM_NETWORK) && multi_has_dedicated_host(Netgame))
+	{
+		get_local_player().connected = player_connection_status::end_menu;
+		multi::dispatch->send_endlevel_packet();
+		return window_event_result::handled;
+	}
 	auto &LevelUniqueControlCenterState = LevelUniqueObjectState.ControlCenterState;
 	auto rval = window_event_result::handled;
 
@@ -2029,12 +2064,14 @@ window_event_result StartNewLevelSub(const d_robot_info_array &Robot_info, const
 		newdemo_record_start_frame(FrameTime );
 	}
 
-	LoadLevel(level_num,page_in_textures);
+	LoadLevel(level_num, DXX_DEDICATED ? 0 : page_in_textures);
 
 	Assert(Current_level_num == level_num);	//make sure level set right
 
 	Viewer = &get_local_plrobj();
 
+	if (DXX_DEDICATED && NumNetPlayerPositions < Netgame.max_numplayers)
+		Error("Level %d supplies %u of %u required player starts", level_num, NumNetPlayerPositions, Netgame.max_numplayers);
 	Assert(N_players <= NumNetPlayerPositions);
 		//If this assert fails, there's not enough start positions
 
@@ -2085,11 +2122,13 @@ window_event_result StartNewLevelSub(const d_robot_info_array &Robot_info, const
 
 	LevelUniqueControlCenterState.Control_center_destroyed = 0;
 
+	if constexpr (!DXX_DEDICATED)
+	{
 #if DXX_BUILD_DESCENT == 2
-	set_screen_mode(SCREEN_GAME);
+		set_screen_mode(SCREEN_GAME);
 #endif
-
-	init_cockpit();
+		init_cockpit();
+	}
 	init_robots_for_level();
 	init_ai_objects(Robot_info);
 	init_morphs(LevelUniqueObjectState.MorphObjectState);
@@ -2102,6 +2141,18 @@ window_event_result StartNewLevelSub(const d_robot_info_array &Robot_info, const
 	if (!(Game_mode & GM_MULTI))
 		filter_objects_from_level(Powerup_info, Vclip, vmobjptr);
 #endif
+
+	if (DXX_DEDICATED)
+	{
+		copy_defaults_to_robot_all(Robot_info);
+		init_controlcen_for_level(Robot_info);
+		ConsoleObject->type = object_type::OBJ_GHOST;
+		ConsoleObject->render_type = render_type::RT_NONE;
+		ConsoleObject->control_source = object::control_type::None;
+		ConsoleObject->movement_source = object::movement_type::None;
+		Do_appearance_effect = 0;
+		return window_event_result::handled;
+	}
 
 	if (Current_level_num > 0 && !(Game_mode & GM_MULTI) && !cheats.enabled)
 		set_highest_level(Current_level_num);

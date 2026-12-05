@@ -66,6 +66,7 @@ char copyright[] = "DESCENT II  COPYRIGHT (C) 1994-1996 PARALLAX SOFTWARE CORPOR
 #include "dxxerror.h"
 #include "player.h"
 #include "game.h"
+#include "dedicated.h"
 #include "u_mem.h"
 #include "screens.h"
 #include "texmerge.h"
@@ -290,6 +291,13 @@ static void print_commandline_help()
 	VERB("\n\n")	\
 
 	printf(DXX_COMMAND_LINE_HELP(DXX_COMMAND_LINE_HELP_FMT) DXX_COMMAND_LINE_HELP(DXX_COMMAND_LINE_HELP_ARG));
+#if DXX_DEDICATED
+	puts("  -server-config <path>           load dedicated server settings from JSON\n"
+		"     Keys: game_name, mode, mission_pool (array of names), max_players, pps,\n"
+		"           playtime_seconds, kill_goal, intermission_seconds, vote_seconds,\n"
+		"           udp_port, data_mode (shareware or retail), admin_socket_path (Unix).\n"
+		"     The local admin socket accepts next and vote datagrams.");
+#endif
 }
 
 }
@@ -517,10 +525,11 @@ static int main(int argc, char *argv[])
 	}
 
 #if DXX_DEDICATED
-	gamedata_init(LevelSharedRobotInfoState);
-	puts("D" DXX_NAME_NUMBER "X dedicated: game data loaded");
-	gamedata_close();
-	return EXIT_SUCCESS;
+#if DXX_BUILD_DESCENT == 1
+	return run_dedicated_server(descent_hog_basename);
+#else
+	return run_dedicated_server(PHYSFS_getRealDir(descent2_hog_basename) ? descent2_hog_basename : d2demo_hog_basename);
+#endif
 #else
 #if DXX_BUILD_DESCENT == 1
 	switch (descent_hog_size{PHYSFSX_fsize(descent_hog_basename)})

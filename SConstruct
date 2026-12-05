@@ -1765,6 +1765,11 @@ static void terminate_handler()
 		if e:
 			raise SCons.Errors.StopError(e[1])
 
+	@GuardedCollector(_custom_test, lambda user_settings: user_settings.dedicated)
+	def check_jsoncpp(self, context):
+		flags = self.pkgconfig.merge(context, self.msgprefix, self.user_settings, 'jsoncpp', 'jsoncpp', {'LIBS': ['jsoncpp']})
+		self._check_system_library(context, header=('json/json.h',), main='Json::CharReaderBuilder reader;', lib='jsoncpp', successflags=flags)
+
 	# SDL-only builds do not need GL utility functions
 	# OpenGLES builds do not use the GL utility functions
 	@GuardedCollector(_custom_test, lambda user_settings: user_settings.opengl and not user_settings.opengles)
@@ -3999,7 +4004,7 @@ class DXXCommon(LazyObjectConstructor):
 					('check_header_includes', False, 'compile test each header (developer option)'),
 					('debug', False, 'build DEBUG binary which includes asserts, debugging output, cheats and more output'),
 					('memdebug', self.default_memdebug, 'build with malloc tracking'),
-					('dedicated', False, 'build headless dedicated server (no OpenGL, SDL, audio, or display; links only PhysFS)'),
+					('dedicated', False, 'build headless dedicated server (no OpenGL, SDL, audio, or display)'),
 					('opengl', True, 'build with OpenGL support'),
 					('opengles', self.default_opengles, 'build with OpenGL ES support'),
 					('editor', False, 'include editor into build (!EXPERIMENTAL!)'),
@@ -5665,6 +5670,12 @@ class DXXProgram(DXXCommon):
 		transform_env= _apply_env_version_seq,
 		transform_target=_apply_target_name,
 	),
+	)),
+		__get_objects_dedicated=DXXCommon.create_lazy_object_states_getter((LazyObjectState(sources=(
+'similar/main/dedicated.cpp',
+),
+		transform_target=_apply_target_name,
+	),
 	))
 		):
 		value = list(__get_objects_common(self))
@@ -5673,6 +5684,7 @@ class DXXProgram(DXXCommon):
 			extend(__get_objects_multiplayer(self))
 			extend(__get_objects_use_udp(self))
 		if self.user_settings.dedicated:
+			extend(__get_objects_dedicated(self))
 			# The Windows resource file carries the GUI icon and manifest.
 			# Dedicated servers are console programs.
 			value.extend(self.get_objects_similar_arch_headless())

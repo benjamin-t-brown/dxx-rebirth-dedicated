@@ -24,6 +24,7 @@ COPYRIGHT 1993-1999 PARALLAX SOFTWARE CORPORATION.  ALL RIGHTS RESERVED.
  */
 
 #include "dxxsconf.h"
+#include "dedicated.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1979,7 +1980,8 @@ window_event_result GameProcessFrame(const d_level_shared_robot_info_state &Leve
 	const auto player_was_dead{Player_dead_state};
 	auto result = window_event_result::ignored;
 
-	state_poll_autosave_game(GameUniqueState, LevelUniqueObjectState);
+	if constexpr (!DXX_DEDICATED)
+		state_poll_autosave_game(GameUniqueState, LevelUniqueObjectState);
 	update_player_stats();
 	diminish_palette_towards_normal();		//	Should leave palette effect up for as long as possible by putting right before render.
 	do_afterburner_stuff(Objects);
@@ -2044,16 +2046,26 @@ window_event_result GameProcessFrame(const d_level_shared_robot_info_state &Leve
 	if (+(Game_mode & GM_MULTI))
 	{
 		result = std::max(multi_do_frame(), result);
+#if DXX_USE_UDP && !DXX_DEDICATED
+		if (result != window_event_result::close && multi_has_dedicated_host(Netgame))
+		{
+			if (const auto change = net_udp_follow_dedicated_mission(); change != window_event_result::ignored)
+				return change;
+			if (get_local_player().connected == player_connection_status::end_menu)
+				return result;
+		}
+#endif
 		if (Netgame.PlayTimeAllowed.count())
 		{
-			if (ThisLevelTime >= Netgame.PlayTimeAllowed)
+			if (!multi_has_dedicated_host(Netgame) && ThisLevelTime >= Netgame.PlayTimeAllowed)
 				multi_check_for_killgoal_winner(LevelSharedRobotInfoState.Robot_info);
 			ThisLevelTime += d_time_fix(FrameTime);
 		}
 	}
 #endif
 
-	result = std::max(dead_player_frame(LevelSharedRobotInfoState.Robot_info), result);
+	if constexpr (!DXX_DEDICATED)
+		result = std::max(dead_player_frame(LevelSharedRobotInfoState.Robot_info), result);
 	if (Newdemo_state != ND_STATE_PLAYBACK)
 		result = std::max(do_controlcen_dead_frame(), result);
 	if (result == window_event_result::close)
@@ -2074,7 +2086,8 @@ window_event_result GameProcessFrame(const d_level_shared_robot_info_state &Leve
 		if (result != window_event_result::close && +(Game_mode & GM_NETWORK))
 			multi::dispatch->send_position_update();
 #endif
-		powerup_grab_cheat_all();
+		if constexpr (!DXX_DEDICATED)
+			powerup_grab_cheat_all();
 		do_special_effects();
 		return result;					//skip everything else
 	}
@@ -2111,7 +2124,8 @@ window_event_result GameProcessFrame(const d_level_shared_robot_info_state &Leve
 		if (result != window_event_result::close && +(Game_mode & GM_NETWORK))
 			multi::dispatch->send_position_update();
 #endif
-		powerup_grab_cheat_all();
+		if constexpr (!DXX_DEDICATED)
+			powerup_grab_cheat_all();
 
 		if (Endlevel_sequence != endlevel_sequence::off)	//might have been started during move
 			return result;
@@ -2119,6 +2133,9 @@ window_event_result GameProcessFrame(const d_level_shared_robot_info_state &Leve
 		fuelcen_update_all(LevelSharedRobotInfoState.Robot_info);
 		do_ai_frame_all(LevelSharedRobotInfoState.Robot_info);
 
+#if DXX_DEDICATED
+		return result;
+#endif
 		auto laser_firing_count = FireLaser(player_info, Controls);
 		if (auto &Auto_fire_fusion_cannon_time = player_info.Auto_fire_fusion_cannon_time)
 		{
@@ -2176,6 +2193,17 @@ window_event_result GameProcessFrame(const d_level_shared_robot_info_state &Leve
 }
 
 }
+
+#if DXX_DEDICATED
+void dedicated_game_frame(const int32_t frametime)
+{
+	FrameTime = frametime;
+	GameTime64 += FrameTime;
+	calc_d_tick();
+	if (GameProcessFrame(LevelSharedRobotInfoState) == window_event_result::close)
+		dedicated_request_intermission();
+}
+#endif
 
 #if DXX_BUILD_DESCENT == 2
 void compute_slide_segs()

@@ -61,6 +61,7 @@ window_event_result net_udp_setup_game(const d_select_event &);
 
 /* Host to players: announce the mission and level to be played next. */
 void net_udp_send_change_mission(const udp_packet::change_mission_packet &);
+window_event_result net_udp_follow_dedicated_mission();
 /* Host to players: describe the map vote.  Each player is told their own vote. */
 void net_udp_send_vote_state(const udp_packet::vote_state_packet &);
 /* Player to host: vote for an option of the current map vote. */

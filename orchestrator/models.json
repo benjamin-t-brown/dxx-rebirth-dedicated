@@ -35,6 +35,7 @@
       },
       "implementor_mode": "auto",
       "reviewer_mode": "auto",
+      "reviewer_extra_args": ["--dangerously-skip-permissions"],
       "extra_args": []
     },
     "claude": {

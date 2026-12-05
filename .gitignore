@@ -5,6 +5,9 @@
 *.o
 *.pyc
 /build
+/build-dedicated
+/build-wasm
+/shareware-data/
 
 # Packages #
 ############

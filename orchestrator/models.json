@@ -42,8 +42,8 @@
       "aliases": [],
       "tiers": {
         "smart": {
-          "model": "opus",
-          "alternatives": ["claude-opus-5-5"],
+          "model": "sonnet",
+          "alternatives": ["opus", "claude-sonnet-5-5"],
           "effort": "high"
         },
         "competent": {

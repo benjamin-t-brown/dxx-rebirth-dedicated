@@ -109,13 +109,24 @@ class TestQueueOrchestrator(unittest.TestCase):
         self.assertEqual(codex_comp.runner, "codex")
         self.assertEqual(codex_comp.model, "gpt-6.2-sol")
 
+        oc_smart = rq.resolve_model(self.models_cfg, "oc", "smart")
+        opencode_comp = rq.resolve_model(self.models_cfg, "opencode", "competent")
+        self.assertEqual(oc_smart.runner, "opencode")
+        self.assertEqual(oc_smart.model, "opencode/big-pickle")
+        self.assertEqual(opencode_comp.runner, "opencode")
+        self.assertEqual(opencode_comp.model, "opencode/big-pickle")
+        oc_override = rq.resolve_model(
+            self.models_cfg, "opencode", "smart", smart_override="openai/gpt-6.2-sol"
+        )
+        self.assertEqual(oc_override.model, "openai/gpt-6.2-sol")
+
         mixed_smart = rq.resolve_model(self.models_cfg, "mixed", "smart")
         mixed_comp = rq.resolve_model(self.models_cfg, "mixed", "competent")
         self.assertEqual(mixed_smart.runner, "agy")
         self.assertEqual(mixed_comp.runner, "claude")
 
     def test_cli_command_builders(self) -> None:
-        for runner in ("agy", "claude", "codex"):
+        for runner in ("agy", "claude", "codex", "opencode"):
             resolved = rq.resolve_model(self.models_cfg, runner, "smart")
             cmd_impl = rq.build_cli_command(
                 resolved, self.models_cfg, "implementor", rq.IMPLEMENTOR_SCHEMA_PATH, rq.REPO_ROOT
@@ -133,6 +144,14 @@ class TestQueueOrchestrator(unittest.TestCase):
                 self.assertEqual(cmd_impl[-1], "-")
                 # --sandbox and --approve-for-me are mutually exclusive in codex exec
                 self.assertFalse("--sandbox" in cmd_impl and "--approve-for-me" in cmd_impl)
+            if runner == "opencode":
+                self.assertEqual(cmd_impl[1], "run")
+                self.assertIn("--model", cmd_impl)
+                self.assertIn("opencode/big-pickle", cmd_impl)
+                self.assertIn("--format", cmd_impl)
+                self.assertIn("json", cmd_impl)
+                self.assertIn("--archived", cmd_impl)
+                self.assertIn("--auto", cmd_impl)
 
     def test_extract_structured_json_wrappers(self) -> None:
         inner = {"verdict": "APPROVE", "summary": "Looks good", "acceptance_checks": [], "issues": [], "blocked_reason": None}
@@ -142,6 +161,15 @@ class TestQueueOrchestrator(unittest.TestCase):
         # Stringified result inside envelope
         env2 = json.dumps({"result": "```json\n" + json.dumps(inner) + "\n```"})
         self.assertEqual(rq.extract_structured_json(env2, {"verdict", "summary"}), inner)
+        # OpenCode NDJSON event stream (part.text)
+        env3 = "\n".join(
+            [
+                json.dumps({"type": "step_start", "part": {"type": "step-start"}}),
+                json.dumps({"type": "text", "part": {"type": "text", "text": json.dumps(inner)}}),
+                json.dumps({"type": "step_finish", "part": {"type": "step-finish", "reason": "stop"}}),
+            ]
+        )
+        self.assertEqual(rq.extract_structured_json(env3, {"verdict", "summary"}), inner)
 
     def test_retry_then_approve_on_third_attempt(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

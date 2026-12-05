@@ -16,7 +16,7 @@ Runs the structured **Implementor → Reviewer** delivery loop for `dxx-rebirth-
 - **`smart`**: High-reasoning models (`Claude Opus 5.5`, `Google Gemini 4 Neon`) — used for netcode security, protocol v17, 6DOF predictive smoothing, WebGL shaders, WebRTC, and security reviews.
 - **`competent`**: Fast, capable models (`Claude Sonnet 5.5`, `OpenAI Sol 6.2`, `Google Gemini 4 Hydrogen`) — used for surgical fixes, build wiring, UI shells, and standard APIs.
 
-Edit [`models.json`](models.json) to adjust exact model slugs per CLI (`agy`, `claude`, `codex`) or customize `mixed_defaults`.
+Edit [`models.json`](models.json) to adjust exact model slugs per CLI (`agy`, `claude`, `codex`, `opencode`) or customize `mixed_defaults`.
 
 ## Quick Usage
 
@@ -33,6 +33,7 @@ python orchestrator/run_queue.py promote --phase "Phase 2"
 python orchestrator/run_queue.py next --runner agy
 python orchestrator/run_queue.py next --runner claude
 python orchestrator/run_queue.py next --runner codex
+python orchestrator/run_queue.py next --runner opencode
 
 # Dry-run one task without invoking agents
 python orchestrator/run_queue.py run --runner agy --dry-run
@@ -51,6 +52,7 @@ python orchestrator/run_queue.py run --implementor-runner codex --reviewer-runne
 
 # Override exact models on the fly
 python orchestrator/run_queue.py run --runner agy --smart-model claude-opus-5-5-high --competent-model claude-sonnet-5-5-medium
+python orchestrator/run_queue.py run --runner opencode --smart-model openai/gpt-6.2-sol --competent-model opencode/big-pickle
 
 # Unblock a task after fixing an external blocker (gives 3 fresh attempts)
 python orchestrator/run_queue.py unblock P1-01 --reset-attempts --note "Fixed emsdk PATH"

@@ -76,6 +76,32 @@
       "implementor_sandbox": "workspace-write",
       "reviewer_sandbox": "workspace-write",
       "extra_args": []
+    },
+    "opencode": {
+      "executable": "opencode",
+      "aliases": ["oc"],
+      "tiers": {
+        "smart": {
+          "model": "opencode/big-pickle",
+          "alternatives": [
+            "cursor/claude-opus-5-5[context=1m]",
+            "cursor/gemini-4-neon[context=1m]",
+            "openai/gpt-6.2-sol"
+          ]
+        },
+        "competent": {
+          "model": "opencode/big-pickle",
+          "alternatives": [
+            "cursor/claude-sonnet-5-5[context=1m]",
+            "cursor/gemini-4-hydrogen[context=1m]",
+            "openai/gpt-6.2-sol-fast"
+          ]
+        }
+      },
+      "implementor_auto": true,
+      "reviewer_auto": true,
+      "archived": true,
+      "extra_args": []
     }
   },
   "mixed_defaults": {

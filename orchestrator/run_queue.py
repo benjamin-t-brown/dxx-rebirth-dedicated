@@ -46,6 +46,8 @@ RUNNER_ALIASES = {
     "agv": "agy",
     "claude": "claude",
     "codex": "codex",
+    "opencode": "opencode",
+    "oc": "opencode",
     "mixed": "mixed",
 }
 
@@ -371,6 +373,25 @@ def build_cli_command(
         cmd.append("-")  # read prompt from stdin
         return cmd
 
+    if resolved.runner == "opencode":
+        cmd = [
+            resolved.executable,
+            "run",
+            "--model",
+            resolved.model,
+            "--format",
+            "json",
+        ]
+        agent_name = runner_cfg.get(f"{role}_agent")
+        if agent_name:
+            cmd.extend(["--agent", str(agent_name)])
+        if runner_cfg.get("archived", True):
+            cmd.append("--archived")
+        if yolo or runner_cfg.get(f"{role}_auto", True):
+            cmd.append("--auto")
+        cmd.extend(extra_args)
+        return cmd
+
     raise ValueError(f"Unsupported runner '{resolved.runner}'")
 
 
@@ -387,6 +408,7 @@ def _unwrap_candidate(obj: Any, required_keys: set[str], depth: int = 0) -> dict
             "output",
             "final_response",
             "text",
+            "part",
             "content",
             "message",
             "data",
@@ -1525,7 +1547,7 @@ def cmd_reset(args: argparse.Namespace) -> int:
 
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Facilitator queue runner for dxx-rebirth-dedicated (agy/agv, claude, codex)."
+        description="Facilitator queue runner for dxx-rebirth-dedicated (agy/agv, claude, codex, opencode/oc)."
     )
     parser.add_argument("--queue", type=Path, default=DEFAULT_QUEUE_PATH, help="Path to queue.json")
     parser.add_argument("--backlog", type=Path, default=DEFAULT_BACKLOG_PATH, help="Path to backlog.json")
@@ -1552,7 +1574,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
             "--runner",
             default="agy",
             choices=sorted(RUNNER_ALIASES.keys()),
-            help="CLI runner to use: agy (alias agv), claude, codex, or mixed (default: agy)",
+            help="CLI runner to use: agy (alias agv), claude, codex, opencode (alias oc), or mixed (default: agy)",
         )
         p.add_argument(
             "--implementor-runner",

@@ -163,7 +163,8 @@ int gamedata_init(d_level_shared_robot_info_state &LevelSharedRobotInfoState)
 	const auto retval{properties_init(LevelSharedRobotInfoState)};				// This calls properties_read_cmp if appropriate
 	if (retval.method != properties_init_result::load_method::skip_gamedata_read_tbl)
 		gamedata_read_tbl(LevelSharedRobotInfoState, Vclip, retval.method == properties_init_result::load_method::shareware);
-	piggy_read_sounds(retval);
+	if constexpr (!DXX_DEDICATED)
+		piggy_read_sounds(retval);
 	
 	return 0;
 }
@@ -318,9 +319,10 @@ int gamedata_init(d_level_shared_robot_info_state &LevelSharedRobotInfoState)
 	else
 #endif
 		if (properties_result == properties_init_result::failure)
-			Error("Cannot open ham file\n");
+			Error("Cannot open descent2.ham or d2demo.ham");
 
-	piggy_read_sounds();
+	if constexpr (!DXX_DEDICATED)
+		piggy_read_sounds();
 
 #if DXX_USE_EDITOR
 	return properties_result == properties_init_result::use_gamedata_read_tbl;

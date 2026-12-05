@@ -881,6 +881,8 @@ window_event_result main_menu::event_handler(const d_event &event)
 //returns number of item chosen
 int DoMenu()
 {
+	if constexpr (DXX_DEDICATED)
+		return -1;
 	auto menu = window_create<main_menu>(grd_curscreen->sc_canvas);
 	(void)menu;
 	return 0;

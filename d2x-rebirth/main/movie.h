@@ -26,10 +26,15 @@ COPYRIGHT 1993-1999 PARALLAX SOFTWARE CORPORATION.  ALL RIGHTS RESERVED.
 #pragma once
 
 #include <limits.h>
+#include <array>
+#include <memory>
 #include <span>
+#include "dxxsconf.h"
+#if !DXX_DEDICATED
 #include "d2x-rebirth/libmve/mvelib.h"
-#include "dsx-ns.h"
 #include "physfsrwops.h"
+#endif
+#include "dsx-ns.h"
 
 namespace dsx {
 
@@ -60,9 +65,11 @@ enum class movie_resolution : bool
 #endif
 
 movie_play_status PlayMovie(std::span<const char> subtitles, const char *filename, play_movie_warn_missing);
+#if !DXX_DEDICATED
 const MVESTREAM *InitRobotMovie(const char *filename, MVESTREAM_ptr_t &pMovie);
 int RotateRobot(MVESTREAM *pMovie);
 void DeInitRobotMovie(MVESTREAM_ptr_t &pMovie);
+#endif
 
 struct LoadedMovie
 {

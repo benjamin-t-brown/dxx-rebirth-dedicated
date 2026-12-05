@@ -74,7 +74,9 @@ namespace {
 
 static void print_exit_message(const std::span<const char> exit_message)
 {
+#if !DXX_DEDICATED
 	con_puts(CON_CRITICAL, exit_message);
+#endif
 	msgbox_error(exit_message.data());
 }
 
@@ -82,8 +84,12 @@ static void print_exit_message(const std::span<const char> exit_message)
 static void abort_print_exit_message(const std::span<const char> exit_message)
 {
 	print_exit_message(exit_message);
+#if DXX_DEDICATED
+	std::exit(EXIT_FAILURE);
+#else
 	d_debugbreak();
 	std::abort();
+#endif
 }
 
 [[noreturn]]

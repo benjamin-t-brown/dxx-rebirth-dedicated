@@ -185,6 +185,8 @@ static DXX_addfontconf_return_type addfontconf(loaded_game_font &fc, const uint1
 
 void gamefont_init()
 {
+	if constexpr (DXX_DEDICATED)
+		return;
 	for (auto &&[i, gf] : enumerate(Gamefonts))
 	{
 		gf.font = nullptr;

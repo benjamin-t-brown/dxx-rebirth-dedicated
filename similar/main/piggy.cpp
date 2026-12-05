@@ -608,6 +608,11 @@ properties_init_result properties_init(d_level_shared_robot_info_state &LevelSha
 			Pigdata_start = 0;
 			break;
 		default:
+			if constexpr (DXX_DEDICATED)
+			{
+				Pigdata_start = PHYSFSX_readULE32(Piggy_fp);
+				break;
+			}
 			Warning_puts("Unknown size for " DEFAULT_PIGFILE_REGISTERED);
 			Int3();
 			[[fallthrough]];
@@ -630,9 +635,19 @@ properties_init_result properties_init(d_level_shared_robot_info_state &LevelSha
 		retval.method = properties_init_result::load_method::shareware;	// run gamedata_read_tbl in shareware mode
 		retval.SoundCompressed = {};
 	}
-	else if (GameArg.EdiNoBm || (!PHYSFS_exists("BITMAPS.TBL") && !PHYSFSX_exists_ignorecase(bitmaps_bin_basename)))
+	else if (DXX_DEDICATED ? Pigdata_start != 0 : (GameArg.EdiNoBm || (!PHYSFS_exists("BITMAPS.TBL") && !PHYSFSX_exists_ignorecase(bitmaps_bin_basename))))
 	{
+		if (DXX_DEDICATED && (Pigdata_start < sizeof(uint32_t) || Pigdata_start > piggy_size))
+			Error("Invalid game table offset in " DEFAULT_PIGFILE_REGISTERED);
 		properties_read_cmp(LevelSharedRobotInfoState, Vclip, Piggy_fp);	// Note connection to above if!!!
+		retval.method = properties_init_result::load_method::skip_gamedata_read_tbl;
+		if constexpr (DXX_DEDICATED)
+		{
+			if (PHYSFS_tell(Piggy_fp) > Pigdata_start)
+				Error("Game table in " DEFAULT_PIGFILE_REGISTERED " exceeds its declared size");
+			piggy_close_file();
+			return retval;
+		}
 		range_for (auto &i, GameBitmapXlat)
 		{
 			const auto bi = GameBitmapXlat.valid_index(PHYSFSX_readSLE16(Piggy_fp));
@@ -640,7 +655,6 @@ properties_init_result properties_init(d_level_shared_robot_info_state &LevelSha
 			if (PHYSFS_eof(Piggy_fp))
 				break;
 		}
-		retval.method = properties_init_result::load_method::skip_gamedata_read_tbl;	// don't run gamedata_read_tbl
 	}
 	else
 		retval.method = properties_init_result::load_method::use_gamedata_read_tbl;	// run gamedata_read_tbl
@@ -653,6 +667,8 @@ properties_init_result properties_init(d_level_shared_robot_info_state &LevelSha
 	const unsigned N_sounds{PHYSFSX_readULE32(Piggy_fp)};
 	size -= sizeof(int);
 
+	if (DXX_DEDICATED && (N_bitmaps >= GameBitmaps.size() || uint64_t{N_bitmaps} * sizeof(DiskBitmapHeader) > static_cast<uint64_t>(std::max(size, 0))))
+		Error("Invalid bitmap header count in " DEFAULT_PIGFILE_REGISTERED);
 	const unsigned header_size = (N_bitmaps * sizeof(DiskBitmapHeader)) + (N_sounds * sizeof(DiskSoundHeader));
 
 	for (const unsigned i : xrange(N_bitmaps))
@@ -661,7 +677,8 @@ properties_init_result properties_init(d_level_shared_robot_info_state &LevelSha
 		const bitmap_index bi{static_cast<uint16_t>(i + 1)};
 		GameBitmapFlags[bi] = bmh.flags & (BM_FLAG_TRANSPARENT | BM_FLAG_SUPER_TRANSPARENT | BM_FLAG_NO_LIGHTING | BM_FLAG_RLE);
 
-		GameBitmapOffset[bi] = static_cast<pig_bitmap_offset>(bmh.offset + header_size + (sizeof(int)*2) + Pigdata_start);
+		if constexpr (!DXX_DEDICATED)
+			GameBitmapOffset[bi] = static_cast<pig_bitmap_offset>(bmh.offset + header_size + (sizeof(int)*2) + Pigdata_start);
 		Assert(std::cmp_equal(i + 1, Num_bitmap_files));
 
 		//size -= sizeof(DiskBitmapHeader);
@@ -692,6 +709,13 @@ properties_init_result properties_init(d_level_shared_robot_info_state &LevelSha
 		}
 		
 		piggy_register_bitmap(temp_bitmap, temp_name, 1);
+	}
+
+	if constexpr (DXX_DEDICATED)
+	{
+		// The table parser needs bitmap names, dimensions, and animation frame counts.
+		piggy_close_file();
+		return retval;
 	}
 
 	if (!MacPig && N_sounds <= MAX_SOUNDS)
@@ -747,6 +771,8 @@ properties_init_result properties_init(d_level_shared_robot_info_state &LevelSha
 //returns the size of all the bitmap data
 void piggy_init_pigfile(const std::span<const char> filename)
 {
+	if constexpr (DXX_DEDICATED)
+		return;
 	int i;
 	int header_size, N_bitmaps;
 #if DXX_USE_EDITOR
@@ -853,6 +879,8 @@ void piggy_init_pigfile(const std::span<const char> filename)
 //returns the size of all the bitmap data
 void piggy_new_pigfile(const std::span<char, FILENAME_LEN> pigname)
 {
+	if constexpr (DXX_DEDICATED)
+		return;
 	int header_size, N_bitmaps;
 	bool must_rewrite_pig{false};
 
@@ -1171,7 +1199,7 @@ int read_hamfile(d_level_shared_robot_info_state &LevelSharedRobotInfoState)
 		{
 			shareware = 1;
 			GameArg.SndDigiSampleRate = sound_sample_rate::_11k;
-			if (CGameArg.SndDisableSdlMixer)
+			if (!DXX_DEDICATED && CGameArg.SndDisableSdlMixer)
 			{
 				digi_close();
 				digi_init();
@@ -1191,7 +1219,7 @@ int read_hamfile(d_level_shared_robot_info_state &LevelSharedRobotInfoState)
 	Piggy_hamfile_version = static_cast<pig_hamfile_version>(std::clamp(PHYSFSX_readInt(ham_fp), 0, 3));
 	Current_soundfile = Piggy_hamfile_version < pig_hamfile_version::_3 ? DEFAULT_HAMFILE_SHAREWARE : get_registered_soundfile();
 	if (ham_id != HAMFILE_ID)
-		Error("Failed to load ham file " DEFAULT_HAMFILE_REGISTERED ": expected ham_id=%.8lx, found ham_id=%.8x version=%.8x\n", HAMFILE_ID, ham_id, underlying_value(Piggy_hamfile_version));
+		Error("Invalid HAM signature in %s", shareware ? DEFAULT_HAMFILE_SHAREWARE : DEFAULT_HAMFILE_REGISTERED);
 
 	if (Piggy_hamfile_version < pig_hamfile_version::_3) // hamfile contains sound info, probably PC demo
 	{
@@ -1207,6 +1235,8 @@ int read_hamfile(d_level_shared_robot_info_state &LevelSharedRobotInfoState)
 	#if 1 //ndef EDITOR
 	{
 		bm_read_all(LevelSharedRobotInfoState, Vclip, ham_fp);
+		if constexpr (DXX_DEDICATED)
+			return 1;
 		range_for (auto &i, GameBitmapXlat)
 		{
 			const auto bi = GameBitmapXlat.valid_index(PHYSFSX_readSLE16(ham_fp));
@@ -1260,7 +1290,8 @@ static void read_sndfile(const int required, const char *const filename)
 
 void read_sndfile(const int required)
 {
-	read_sndfile(required, get_registered_soundfile());
+	if constexpr (!DXX_DEDICATED)
+		read_sndfile(required, get_registered_soundfile());
 }
 
 properties_init_result properties_init(d_level_shared_robot_info_state &LevelSharedRobotInfoState)
@@ -1363,6 +1394,8 @@ void piggy_read_sounds(void)
 
 void piggy_bitmap_page_in(GameBitmaps_array &GameBitmaps, const bitmap_index entry_bitmap_index)
 {
+	if constexpr (DXX_DEDICATED)
+		return;
 	const auto i = underlying_value(entry_bitmap_index);
 	Assert( i < MAX_BITMAP_FILES );
 	Assert( i < Num_bitmap_files );
@@ -1804,6 +1837,8 @@ int d1_tmap_num_unique(uint16_t d1_tmap_num)
 
 void load_bitmap_replacements(const std::span<const char, FILENAME_LEN> level_name)
 {
+	if constexpr (DXX_DEDICATED)
+		return;
 	//first, free up data allocated for old bitmaps
 	free_bitmap_replacements();
 
@@ -2159,6 +2194,8 @@ static bitmap_index d2_index_for_d1_index(short d1_index)
 
 void load_d1_bitmap_replacements()
 {
+	if constexpr (DXX_DEDICATED)
+		return;
 	int pig_data_start, bitmap_header_start, bitmap_data_start;
 	int N_bitmaps;
 	short d1_index;
@@ -2267,6 +2304,8 @@ void load_d1_bitmap_replacements()
  */
 grs_bitmap *read_extra_bitmap_d1_pig(const std::span<const char> name, grs_bitmap &n)
 {
+	if constexpr (DXX_DEDICATED)
+		return nullptr;
 	{
 		int pig_data_start, bitmap_header_start, bitmap_data_start;
 		int N_bitmaps;

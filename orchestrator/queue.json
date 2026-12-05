@@ -1353,10 +1353,205 @@
         "rationale": "Decoupling SConstruct and piggy/bm/inferno startup cleanly without breaking desktop builds needs careful architectural cuts."
       },
       "max_attempts": 3,
-      "status": "pending",
-      "attempts": 0,
+      "status": "done",
+      "attempts": 1,
       "blocked_reason": null,
-      "history": []
+      "history": [
+        {
+          "attempt": 1,
+          "started_at": "2026-12-05T02:15:44Z",
+          "finished_at": "2026-12-05T02:25:44Z",
+          "log_dir": "C:\\progs\\dxx-rebirth-dedicated\\orchestrator\\runs\\P2-01\\attempt_1",
+          "implementor": {
+            "runner": "claude",
+            "model": "sonnet",
+            "tier": "smart",
+            "exit_code": 1,
+            "duration_sec": 599.81,
+            "status": "ERROR",
+            "summary": "",
+            "files_changed": [],
+            "checks_run": [],
+            "blocked_reason": null,
+            "error": "claude exited with code 1 and no valid JSON result."
+          },
+          "reviewer": null
+        },
+        {
+          "attempt": 2,
+          "started_at": "2026-12-05T02:25:44Z",
+          "finished_at": "2026-12-05T02:25:46Z",
+          "log_dir": "C:\\progs\\dxx-rebirth-dedicated\\orchestrator\\runs\\P2-01\\attempt_2",
+          "implementor": {
+            "runner": "claude",
+            "model": "sonnet",
+            "tier": "smart",
+            "exit_code": 1,
+            "duration_sec": 2.41,
+            "status": "ERROR",
+            "summary": "",
+            "files_changed": [],
+            "checks_run": [],
+            "blocked_reason": null,
+            "error": "claude exited with code 1 and no valid JSON result."
+          },
+          "reviewer": null
+        },
+        {
+          "attempt": 3,
+          "started_at": "2026-12-05T02:25:46Z",
+          "finished_at": "2026-12-05T02:25:49Z",
+          "log_dir": "C:\\progs\\dxx-rebirth-dedicated\\orchestrator\\runs\\P2-01\\attempt_3",
+          "implementor": {
+            "runner": "claude",
+            "model": "sonnet",
+            "tier": "smart",
+            "exit_code": 1,
+            "duration_sec": 2.4,
+            "status": "ERROR",
+            "summary": "",
+            "files_changed": [],
+            "checks_run": [],
+            "blocked_reason": null,
+            "error": "claude exited with code 1 and no valid JSON result."
+          },
+          "reviewer": null
+        },
+        {
+          "event": "facilitator_unblock",
+          "timestamp": "2026-12-05T02:26:08Z",
+          "note": "Claude hit session usage limit mid-P2-01 (partial edits in SConstruct and common/arch/headless/ are already in working tree); resuming on Codex.",
+          "reset_attempts": true
+        },
+        {
+          "attempt": 1,
+          "started_at": "2026-12-05T02:26:30Z",
+          "finished_at": "2026-12-05T02:38:34Z",
+          "log_dir": "C:\\progs\\dxx-rebirth-dedicated\\orchestrator\\runs\\P2-01\\attempt_1",
+          "implementor": {
+            "runner": "codex",
+            "model": "gpt-6.2-sol",
+            "tier": "smart",
+            "exit_code": 0,
+            "duration_sec": 565.34,
+            "status": "DONE",
+            "summary": "Implemented headless D1X and D2X dedicated targets. Both loaded shareware without graphics or audio dependencies, and D2X started with only its HOG and HAM files. Both desktop SDL2 builds and all 227 Boost.Test cases passed. Native Linux and retail startup were unverified. Dedicated startup loads and validates game data, then exits successfully. The match loop is scoped to P2-02.",
+            "files_changed": [
+              "SConstruct",
+              "common/2d/rle.cpp",
+              "common/3d/clipper.cpp",
+              "common/3d/draw.cpp",
+              "common/arch/headless/event.cpp",
+              "common/arch/headless/include/SDL.h",
+              "common/arch/headless/include/SDL_audio.h",
+              "common/arch/headless/include/SDL_keyboard.h",
+              "common/arch/headless/include/SDL_keycode.h",
+              "common/arch/headless/include/SDL_stdinc.h",
+              "common/arch/headless/include/SDL_types.h",
+              "common/arch/headless/include/SDL_version.h",
+              "common/arch/headless/include/SDL_video.h",
+              "common/arch/headless/include/dxx_headless_sdl.h",
+              "common/arch/headless/key.cpp",
+              "common/arch/headless/key_table.inc",
+              "common/arch/headless/messagebox.cpp",
+              "common/arch/headless/mouse.cpp",
+              "common/arch/headless/timer.cpp",
+              "common/include/gr.h",
+              "common/main/songs.h",
+              "common/misc/error.cpp",
+              "d1x-rebirth/main/movie.h",
+              "d2x-rebirth/main/movie.h",
+              "similar/arch/headless/digi.cpp",
+              "similar/arch/headless/gr.cpp",
+              "similar/arch/headless/init.cpp",
+              "similar/arch/headless/movie.cpp",
+              "similar/main/bm.cpp",
+              "similar/main/bmread.cpp",
+              "similar/main/gamefont.cpp",
+              "similar/main/gamerend.cpp",
+              "similar/main/inferno.cpp",
+              "similar/main/menu.cpp",
+              "similar/main/newmenu.cpp",
+              "similar/main/piggy.cpp",
+              "similar/misc/physfsx.cpp"
+            ],
+            "checks_run": [
+              {
+                "command": "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres dedicated=1 lto=0 builddir=build-dedicated",
+                "passed": true,
+                "notes": "Built both dedicated executables without compiler warnings."
+              },
+              {
+                "command": "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0",
+                "passed": true,
+                "notes": "Built both desktop SDL2 executables."
+              },
+              {
+                "command": "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0 register_runtime_test_link_targets=1 check",
+                "passed": true,
+                "notes": "Passed 227 cases across 21 Boost.Test suites."
+              },
+              {
+                "command": "Run both dedicated executables with -hogdir against the shareware fixtures and exercise missing or invalid data",
+                "passed": true,
+                "notes": "Both shareware fixtures loaded. D2X used the HOG and HAM-only fixture. A missing HOG, a missing HAM, and an invalid HAM each exited with code 1 and a stderr diagnostic."
+              },
+              {
+                "command": "objdump -p and objdump -d on both dedicated executables",
+                "passed": true,
+                "notes": "Confirmed PhysicsFS, Winsock, and runtime imports only. Both binaries pass 0 to PHYSFS_permitSymbolicLinks."
+              },
+              {
+                "command": "Run D2X with a symlinked HAM fixture",
+                "passed": false,
+                "notes": "Windows denied symlink creation with WinError 1314. The compiled PhysicsFS setting was verified separately."
+              },
+              {
+                "command": "git -c core.safecrlf=false diff --check",
+                "passed": true,
+                "notes": "No whitespace errors."
+              }
+            ],
+            "blocked_reason": null,
+            "error": null
+          },
+          "reviewer": {
+            "runner": "agy",
+            "model": "gemini-4-hydrogen-medium",
+            "tier": "competent",
+            "exit_code": 0,
+            "duration_sec": 158.58,
+            "verdict": "APPROVE",
+            "summary": "Independent review of P2-01 passed all acceptance criteria. Headless dedicated builds (d1x-dedicated.exe and d2x-dedicated.exe) compile cleanly with zero OpenGL/SDL2/image/mixer/libpng dependencies, enforce PHYSFS_permitSymbolicLinks(0), load D1 and D2 shareware data (including D2 without .pig), log fatal errors to stderr with non-zero exit, and leave desktop SDL2 builds and all Boost.Test suites passing.",
+            "acceptance_checks": [
+              {
+                "criterion": "scons dedicated=1 builds both d1x-dedicated and d2x-dedicated with zero OpenGL/SDL2_image/SDL2_mixer/libpng dependencies.",
+                "evidence": "Ran `scons -j8 CHOST=x86_64-w64-mingw32 RC=windres dedicated=1 lto=0 builddir=build-dedicated` (exit 0) producing `build-dedicated/d1x-rebirth/d1x-dedicated.exe` and `build-dedicated/d2x-rebirth/d2x-dedicated.exe`. `objdump -p` on both binaries shows only `KERNEL32.dll`, CRT (`api-ms-win-crt-*`), `libgcc_s_seh-1.dll`, `libwinpthread-1.dll`, `libstdc++-6.dll`, `libphysfs.dll`, `WS2_32.dll`, and `WSOCK32.dll` (zero OpenGL, SDL2, SDL2_image, SDL2_mixer, libpng, or GUI DLL imports).",
+                "passed": true
+              },
+              {
+                "criterion": "Dedicated binaries start up and load shareware data (D1 descent.hog+descent.pig; D2 d2demo.hog+d2demo.ham without needing d2demo.pig) cleanly with zero display or audio device.",
+                "evidence": "Ran `./build-dedicated/d1x-rebirth/d1x-dedicated.exe -hogdir shareware-data/d1` (output: `D1X dedicated: game data loaded`, exit 0) and `./build-dedicated/d2x-rebirth/d2x-dedicated.exe -hogdir shareware-data/d2` (output: `D2X dedicated: game data loaded`, exit 0). Also ran `d2x-dedicated.exe` against a temporary directory containing only `d2demo.hog` and `d2demo.ham` (no `.pig` file), which exited 0 with `D2X dedicated: game data loaded`, and verified missing HOG exits 1 with diagnostic on stderr.",
+                "passed": true
+              },
+              {
+                "criterion": "PHYSFS_permitSymbolicLinks(0) is enforced in dedicated builds.",
+                "evidence": "Verified in `similar/misc/physfsx.cpp` line 183: `PHYSFS_permitSymbolicLinks(DXX_DEDICATED ? 0 : 1);` where `DXX_DEDICATED` is defined as `1` in dedicated builds and `0` in interactive builds.",
+                "passed": true
+              },
+              {
+                "criterion": "Standard desktop SDL2 builds for D1X and D2X still compile cleanly and all Boost.Test suites pass.",
+                "evidence": "Ran `scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0` (exit 0) and `scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0 register_runtime_test_link_targets=1 check` (exit 0, all Boost.Test suites reported `*** No errors detected`).",
+                "passed": true
+              }
+            ],
+            "issues": [],
+            "blocked_reason": null,
+            "error": null
+          }
+        }
+      ],
+      "total_duration_sec": 1328.8
     },
     {
       "id": "P2-02",

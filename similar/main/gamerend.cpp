@@ -992,6 +992,8 @@ static void update_cockpits(grs_canvas &canvas)
 
 void game_render_frame(const d_robot_info_array &Robot_info, const control_info &Controls)
 {
+	if constexpr (DXX_DEDICATED)
+		return;
 	auto &Objects = LevelUniqueObjectState.Objects;
 	auto &vmobjptr = Objects.vmptr;
 	set_screen_mode( SCREEN_GAME );

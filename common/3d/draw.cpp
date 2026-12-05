@@ -123,7 +123,7 @@ static void must_clip_flat_face(grs_canvas &canvas, std::size_t nv, g3s_codes cc
 	if (nv > 0 && (cc.uor & clipping_code::behind) == clipping_code::None && cc.uand == clipping_code::None)
 	{
 		std::array<fix, MAX_POINTS_IN_POLY*2> Vertex_list;
-		for (int i=0;i<nv;i++) {
+		for (std::size_t i = 0; i < nv; ++i) {
 			g3s_point *p = bufptr[i];
 	
 			if (!(p->p3_flags&projection_flag::projected))
@@ -248,7 +248,7 @@ static void must_clip_tmap_face(grs_canvas &canvas, std::size_t nv, g3s_codes cc
 	auto &bufptr{clip_polygon(Vbuf0, Vbuf1, &nv, &cc, tp)};
 	if (nv && (cc.uor & clipping_code::behind) == clipping_code::None && cc.uand == clipping_code::None)
 	{
-		for (int i=0;i<nv;i++) {
+		for (std::size_t i = 0; i < nv; ++i) {
 			auto *const p{bufptr[i]};
 
 			if (!(p->p3_flags&projection_flag::projected))

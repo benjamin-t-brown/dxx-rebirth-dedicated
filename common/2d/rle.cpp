@@ -502,7 +502,7 @@ void gr_rle_expand_scanline_generic(grs_canvas &canvas, grs_bitmap &dest, int dx
 		} else {
 			count = x2-i+1;
 		}
-		for (unsigned j{0}; j < count; ++j)
+		for (int j{0}; j < count; ++j)
 			gr_bm_pixel(canvas, dest, dx++, dy, color);
 		i += count;
 	}

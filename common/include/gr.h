@@ -243,7 +243,7 @@ struct grs_subcanvas : grs_canvas
 {
 };
 
-#if DXX_USE_SDLIMAGE || !DXX_USE_OGL
+#if (DXX_USE_SDLIMAGE || !DXX_USE_OGL) && !DXX_DEDICATED
 struct RAII_SDL_Surface
 {
 	struct deleter
@@ -281,7 +281,14 @@ public:
 	 * be freed by SDL_FreeSurface.  Store the associated SDL_Surface alongside
 	 * the canvas, so that it is freed at the same time.
 	 */
+#if DXX_DEDICATED
+	/* Headless builds have no SDL_Surface.  The screen owns the pixels
+	 * that the canvas borrows.
+	 */
+	std::unique_ptr<color_palette_index[]> headless_pixels;
+#else
 	RAII_SDL_Surface sdl_surface;
+#endif
 	grs_subcanvas sc_canvas;
 #endif
 	fix     sc_aspect;      //aspect ratio (w/h) for this screen

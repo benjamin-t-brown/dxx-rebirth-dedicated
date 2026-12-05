@@ -455,7 +455,7 @@ static int main(int argc, char *argv[])
 	con_init();  // Initialise the console
 
 	setbuf(stdout, NULL); // unbuffered output via printf
-#ifdef _WIN32
+#if defined(_WIN32) && !DXX_DEDICATED
 	freopen( "CON", "w", stdout );
 	freopen( "CON", "w", stderr );
 #endif
@@ -471,7 +471,7 @@ static int main(int argc, char *argv[])
 	PHYSFSX_listSearchPathContent();
 	
 	if (!PHYSFSX_checkSupportedArchiveTypes())
-		return(0);
+		return DXX_DEDICATED ? EXIT_FAILURE : EXIT_SUCCESS;
 
 #if DXX_BUILD_DESCENT == 1
 	const auto descent_hog = make_PHYSFSX_ComputedPathMount(descent_hog_basename, physfs_search_path::append);
@@ -516,6 +516,12 @@ static int main(int argc, char *argv[])
 		UserError_puts(DXX_MISSING_HOGFILE_ERROR_TEXT);
 	}
 
+#if DXX_DEDICATED
+	gamedata_init(LevelSharedRobotInfoState);
+	puts("D" DXX_NAME_NUMBER "X dedicated: game data loaded");
+	gamedata_close();
+	return EXIT_SUCCESS;
+#else
 #if DXX_BUILD_DESCENT == 1
 	switch (descent_hog_size{PHYSFSX_fsize(descent_hog_basename)})
 	{
@@ -778,6 +784,7 @@ static int main(int argc, char *argv[])
 	PHYSFSX_removeArchiveContent();
 
 	return(0);		//presumably successful exit
+#endif
 }
 
 }
@@ -790,7 +797,7 @@ int main(int argc, char *argv[])
 #if DXX_WORDS_NEED_ALIGNMENT
 	prctl(PR_SET_UNALIGN, PR_UNALIGN_NOPRINT, 0, 0, 0);
 #endif
-#ifdef WIN32
+#if defined(WIN32) && !DXX_DEDICATED
 	void d_set_exception_handler();
 	d_set_exception_handler();
 #endif

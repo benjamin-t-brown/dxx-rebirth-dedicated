@@ -305,6 +305,9 @@ static bitmap_index bm_load_sub(const int skip, const char *const filename)
 		return bitmap_num;
 	}
 
+	if constexpr (DXX_DEDICATED)
+		return bitmap_index{};
+
 	grs_bitmap n;
 	if (const auto iff_error{iff_read_bitmap(filename, n, &newpal)}; iff_error != iff_status_code::no_error)
 	{
@@ -360,6 +363,13 @@ static void ab_load(int skip, const char * filename, std::array<bitmap_index, MA
 	}
 	}
 
+	if constexpr (DXX_DEDICATED)
+	{
+		bmp[0] = bitmap_index{};
+		*nframes = 1;
+		return;
+	}
+
 	auto read_result{iff_read_animbrush(filename)};
 	auto &bm = read_result.bm;
 	auto &newpal = read_result.palette;
@@ -394,6 +404,8 @@ static void ab_load(int skip, const char * filename, std::array<bitmap_index, MA
 }
 
 int ds_load(int skip, const char * filename )	{
+	if constexpr (DXX_DEDICATED)
+		return underlying_value(sound_effect::None);
 	char rawname[100];
 
 	if (skip) {
@@ -1396,7 +1408,7 @@ void bm_read_sound(int skip)
 		)
 	);
 
-	if (Sounds[read_sound_num] == sound_effect::None)
+	if (!DXX_DEDICATED && Sounds[read_sound_num] == sound_effect::None)
 		Error("Can't load soundfile <%s>",arg);
 }
 

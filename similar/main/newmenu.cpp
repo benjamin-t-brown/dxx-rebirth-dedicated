@@ -555,7 +555,7 @@ static void strip_end_whitespace( char * text )
 
 int newmenu_do2(const menu_title title, const menu_subtitle subtitle, const std::ranges::subrange<newmenu_item *> items, const newmenu_subfunction subfunction, void *const userdata, const int citem, const menu_filename filename)
 {
-	if (items.size() < 1)
+	if (DXX_DEDICATED || items.empty())
 		return -1;
 	auto menu = window_create<callback_newmenu>(title, subtitle, filename, tiny_mode_flag::normal, tab_processing_flag::ignore, newmenu_layout::adjusted_citem::create(items, citem), grd_curscreen->sc_canvas, subfunction, userdata);
 	newmenu_free_background();

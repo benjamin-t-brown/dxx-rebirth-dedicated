@@ -491,6 +491,9 @@ class ConfigureTests:
 	_custom_test = Collector()
 	_guarded_test_windows = GuardedCollector(_custom_test, lambda user_settings: user_settings._enumerated_host_platform in (host_platform.win32, host_platform.win64))
 	_guarded_test_darwin = GuardedCollector(_custom_test, lambda user_settings: user_settings._enumerated_host_platform == host_platform.darwin)
+	# Tests for display, audio, input, image, and movie libraries are not
+	# run for a headless dedicated server.
+	_guarded_test_not_dedicated = GuardedCollector(_custom_test, lambda user_settings: not user_settings.dedicated)
 	implicit_tests = _implicit_test.tests
 	custom_tests = _custom_test.tests
 	comment_not_supported = '/* not supported */'
@@ -1469,6 +1472,28 @@ int main(int argc,char**argv)
 		self._result_check_user_setting(context, self.user_settings.words_need_alignment, 'word alignment fixups', cpp_defines_with_condition_value=('DXX_WORDS_NEED_ALIGNMENT',))
 
 	@_custom_test
+	def _check_user_settings_dedicated(self,context):
+		# Always define DXX_DEDICATED on the command line, so that files
+		# that do not include dxxsconf.h see a defined value and -Wundef
+		# stays quiet.
+		dedicated = self.user_settings.dedicated
+		context.Result(f'{self.msgprefix}: building {"headless dedicated server" if dedicated else "interactive client"}')
+		CPPDEFINES = self.successful_flags['CPPDEFINES']
+		CPPDEFINES.append(('DXX_DEDICATED', int(dedicated)))
+		if dedicated:
+			# `_check_SDL` is skipped for dedicated builds, so supply the
+			# macros that it would otherwise define.
+			for macro_name in ('DXX_USE_SDLIMAGE', 'DXX_USE_SDLMIXER'):
+				self._define_macro(context, macro_name, 0)
+			CPPDEFINES.extend(((k, 0) for k in (
+				'DXX_MAX_JOYSTICKS',
+				'DXX_MAX_AXES_PER_JOYSTICK',
+				'DXX_MAX_BUTTONS_PER_JOYSTICK',
+				'DXX_MAX_HATS_PER_JOYSTICK',
+				'DXX_USE_SDL_REDBOOK_AUDIO',
+			)))
+
+	@_custom_test
 	def _check_user_settings_opengl(self,context):
 		user_settings = self.user_settings
 		Result = context.Result
@@ -1750,7 +1775,7 @@ static void terminate_handler()
 	gluBuild2DMipmaps (GL_TEXTURE_2D, 0, 1, 1, 1, GL_UNSIGNED_BYTE, nullptr);
 ''', lib=ogllibs, testflags={'LIBS': ogllibs})
 
-	@_custom_test
+	@_guarded_test_not_dedicated
 	def _check_SDL(self,context):
 		if self.user_settings.sdl2:
 			check_libSDL = self.check_libSDL2
@@ -2542,7 +2567,7 @@ $ x86_64-pc-linux-gnu-g++-5.4.0 -x c++ -S -Wformat -o /dev/null -
 	def check_compiler_useless_cast(self,context):
 		Compile = self.Compile
 		flags = {'CXXFLAGS' : get_Werror_sequence(context.env['CXXFLAGS'], ('-Wuseless-cast',))}
-		if Compile(context, text='''
+		if not self.user_settings.dedicated and Compile(context, text='''
 /*
  * SDL on Raspbian provokes a warning from -Wuseless-cast
  *
@@ -3772,7 +3797,8 @@ class DXXCommon(LazyObjectConstructor):
 					('debug', 'dbg'),
 					('_lto_builddir_decoration', 'lto'),
 					('editor', 'ed'),
-					('opengl', 'ogl', 'sdl'),
+					('dedicated', 'ded'),
+					('opengl', 'ogl', 'sdl' if not self.dedicated else ''),
 					('opengles', 'es'),
 					('raspberrypi', 'rpi'),
 				)))
@@ -3973,6 +3999,7 @@ class DXXCommon(LazyObjectConstructor):
 					('check_header_includes', False, 'compile test each header (developer option)'),
 					('debug', False, 'build DEBUG binary which includes asserts, debugging output, cheats and more output'),
 					('memdebug', self.default_memdebug, 'build with malloc tracking'),
+					('dedicated', False, 'build headless dedicated server (no OpenGL, SDL, audio, or display; links only PhysFS)'),
 					('opengl', True, 'build with OpenGL support'),
 					('opengles', self.default_opengles, 'build with OpenGL ES support'),
 					('editor', False, 'include editor into build (!EXPERIMENTAL!)'),
@@ -4236,6 +4263,32 @@ class DXXCommon(LazyObjectConstructor):
 			# comparisons when checking for particular platforms.
 			self._enumerated_build_platform = host_platform[self.build_platform]
 			self._enumerated_host_platform = host_platform[self.host_platform]
+			if self.dedicated:
+				self._apply_dedicated_overrides(program)
+		def _apply_dedicated_overrides(self, program):
+			# A dedicated server has no display, GPU, audio device, input
+			# device, movie decoder, or screenshot support.  Force every
+			# option that would otherwise pull in a library for those
+			# subsystems.  Do this after reading user input, so that the
+			# user cannot request an incompatible combination.
+			overrides = {
+				'opengl': False,
+				'opengles': False,
+				'sdl2': False,
+				'sdlimage': False,
+				'sdlmixer': False,
+				'editor': False,
+				'screenshot': 'none',
+				'max_joysticks': 0,
+				'use_stereo_render': False,
+				'windows_minidump': False,
+				'adlmidi': 'none',
+				'use_udp': True,
+			}
+			for k, v in overrides.items():
+				if getattr(self, k) != v:
+					message(program, f'dedicated=1: forcing {k}={v!r}')
+					setattr(self, k, v)
 		def clone(self):
 			clone = DXXCommon.UserBuildSettings(None)
 			for grp in clone._options():
@@ -4292,7 +4345,9 @@ class DXXCommon(LazyObjectConstructor):
 		def adjust_environment(self,program,env):
 			env.Append(
 				CPPDEFINES = ['_WIN32', 'WIN32_LEAN_AND_MEAN'],
-				LINKFLAGS = ['-mwindows'],
+				# A dedicated server is a console program: it logs to stderr
+				# and must not use the GUI subsystem.
+				LINKFLAGS = [] if self.user_settings.dedicated else ['-mwindows'],
 			)
 	class DarwinPlatformSettings(_PlatformSettings):
 		# Darwin targets include Objective-C (not Objective-C++) code to
@@ -4307,6 +4362,9 @@ class DXXCommon(LazyObjectConstructor):
 		# arguments are included.
 		tools = ('gcc', 'g++', 'applelink')
 		def adjust_environment(self,program,env):
+			if self.user_settings.dedicated:
+				env.Append(CPPDEFINES=['__unix__'], FRAMEWORKS=['CoreFoundation'])
+				return
 			if self.user_settings.sdl2 == False:
 				raise SCons.Errors.StopError('macOS builds do not support SDL 1.2.')
 			macos_add_frameworks = self.user_settings.macos_add_frameworks
@@ -4806,6 +4864,10 @@ class DXXCommon(LazyObjectConstructor):
 			add_flags['CPPPATH'].append(user_settings.builddir)
 		if user_settings.editor:
 			add_flags['CPPPATH'].append('common/include/editor')
+		if user_settings.dedicated:
+			# Header-only declarations of the few SDL types that shared
+			# headers mention.  Nothing is linked against SDL.
+			add_flags['CPPPATH'].append('common/arch/headless/include')
 		CLVar = SCons.Util.CLVar
 		# If the user did not use a generated build directory name, then
 		# convert_user_lto has not yet been called.  Call it now, to update
@@ -5070,10 +5132,6 @@ class DXXArchive(DXXCommon):
 'common/3d/points.cpp',
 'common/3d/rod.cpp',
 'common/3d/setup.cpp',
-'common/arch/sdl/event.cpp',
-'common/arch/sdl/key.cpp',
-'common/arch/sdl/mouse.cpp',
-'common/arch/sdl/timer.cpp',
 'common/arch/sdl/window.cpp',
 'common/main/cglobal.cpp',
 'common/main/cli.cpp',
@@ -5084,13 +5142,28 @@ class DXXArchive(DXXCommon):
 'common/maths/rand.cpp',
 'common/mem/mem.cpp',
 'common/misc/error.cpp',
-'common/misc/hmp.cpp',
 'common/misc/ignorecase.cpp',
-'common/misc/physfsrwops.cpp',
 'common/misc/physfsx.cpp',
 'common/misc/strutil.cpp',
 'common/misc/vgrphys.cpp',
 'common/misc/vgwphys.cpp',
+)), \
+		__get_objects_arch_sdl_core=DXXCommon.create_lazy_object_getter((
+'common/arch/sdl/event.cpp',
+'common/arch/sdl/key.cpp',
+'common/arch/sdl/mouse.cpp',
+'common/arch/sdl/timer.cpp',
+'common/misc/hmp.cpp',
+'common/misc/physfsrwops.cpp',
+)), \
+		__get_objects_arch_headless=DXXCommon.create_lazy_object_getter((
+# Headless replacements for the SDL event, keyboard, mouse, timer, and message
+# box drivers.  Joystick support is always disabled.  SDL RWops support is not built.
+'common/arch/headless/event.cpp',
+'common/arch/headless/key.cpp',
+'common/arch/headless/messagebox.cpp',
+'common/arch/headless/mouse.cpp',
+'common/arch/headless/timer.cpp',
 )), \
 		__get_objects_use_adlmidi=DXXCommon.create_lazy_object_getter((
 'common/music/adlmidi_dynamic.cpp',
@@ -5109,6 +5182,11 @@ class DXXArchive(DXXCommon):
 		extend = value.extend
 		extend(self.get_library_objects())
 		user_settings = self.user_settings
+		if user_settings.dedicated:
+			# No SDL, no joystick, no ADL MIDI, no platform GUI objects.
+			extend(__get_objects_arch_headless(self))
+			return value
+		extend(__get_objects_arch_sdl_core(self))
 		if user_settings._enable_adlmidi():
 			extend(__get_objects_use_adlmidi(self))
 		if user_settings.max_joysticks:
@@ -5362,6 +5440,24 @@ class DXXProgram(DXXCommon):
 		transform_target=_apply_target_name,
 	),
 	))
+	get_objects_similar_arch_headless = DXXCommon.create_lazy_object_states_getter((LazyObjectState(sources=(
+'similar/arch/headless/digi.cpp',
+'similar/arch/headless/gr.cpp',
+'similar/arch/headless/init.cpp',
+'similar/arch/headless/movie.cpp',
+),
+		transform_target=_apply_target_name,
+	),
+	))
+	get_objects_similar_arch_sdl_core = DXXCommon.create_lazy_object_states_getter((LazyObjectState(sources=(
+'similar/arch/sdl/digi.cpp',
+'similar/arch/sdl/digi_audio.cpp',
+'similar/arch/sdl/init.cpp',
+'similar/main/titles.cpp',
+),
+		transform_target=_apply_target_name,
+	),
+	))
 	get_objects_similar_arch_sdlmixer = DXXCommon.create_lazy_object_states_getter((LazyObjectState(sources=(
 'similar/arch/sdl/digi_mixer.cpp',
 ),
@@ -5372,9 +5468,6 @@ class DXXProgram(DXXCommon):
 'similar/2d/palette.cpp',
 'similar/2d/pcx.cpp',
 'similar/3d/interp.cpp',
-'similar/arch/sdl/digi.cpp',
-'similar/arch/sdl/digi_audio.cpp',
-'similar/arch/sdl/init.cpp',
 'similar/main/ai.cpp',
 'similar/main/aipath.cpp',
 'similar/main/automap.cpp',
@@ -5431,7 +5524,6 @@ class DXXProgram(DXXCommon):
 'similar/main/terrain.cpp',
 'similar/main/texmerge.cpp',
 'similar/main/text.cpp',
-'similar/main/titles.cpp',
 'similar/main/vclip.cpp',
 'similar/main/wall.cpp',
 'similar/main/weapon.cpp',
@@ -5513,6 +5605,16 @@ class DXXProgram(DXXCommon):
 			super().adjust_environment(program, env)
 			rcdir = 'similar/arch/win32'
 			j = os.path.join
+			env.Prepend(
+				CXXFLAGS = ['-fno-omit-frame-pointer'],
+			)
+			if self.user_settings.dedicated:
+				# No icon, manifest, multimedia timers, or SDL entry point:
+				# only Winsock is needed.
+				env.Append(
+					LIBS = ['wsock32', 'ws2_32'],
+				)
+				return
 			resfile = env.RES(target=j(program.user_settings.builddir, rcdir, f'{program.target}.res{env["OBJSUFFIX"]}'), source=j(rcdir, 'dxx-rebirth.rc'))
 			Depends = env.Depends
 			File = env.File
@@ -5520,7 +5622,6 @@ class DXXProgram(DXXCommon):
 			Depends(resfile, File(j(rcdir, f'{program.target}.ico')))
 			self.platform_objects = [resfile]
 			env.Prepend(
-				CXXFLAGS = ['-fno-omit-frame-pointer'],
 				RCFLAGS = [f'-D{d[0]}={d[1]}' for d in program.env_CPPDEFINES] + ['-D' f'DXX_VERSION_SEQ={program.DXX_VERSION_SEQ}'],
 			)
 			env.Append(
@@ -5571,7 +5672,13 @@ class DXXProgram(DXXCommon):
 		if self.user_settings.use_udp:
 			extend(__get_objects_multiplayer(self))
 			extend(__get_objects_use_udp(self))
-		extend(self.platform_settings.platform_objects)
+		if self.user_settings.dedicated:
+			# The Windows resource file carries the GUI icon and manifest.
+			# Dedicated servers are console programs.
+			value.extend(self.get_objects_similar_arch_headless())
+		else:
+			value.extend(self.get_objects_similar_arch_sdl_core())
+			extend(self.platform_settings.platform_objects)
 		return value
 
 	def __init__(self,prefix,variables,filtered_help):
@@ -5645,7 +5752,10 @@ class DXXProgram(DXXCommon):
 		user_settings = self.user_settings
 		exe_target = user_settings.program_name
 		if not exe_target:
-			exe_target = os.path.join(self.srcdir, self.target)
+			if user_settings.dedicated:
+				exe_target = os.path.join(self.srcdir, f'{self.shortname}-dedicated')
+			else:
+				exe_target = os.path.join(self.srcdir, self.target)
 			if user_settings.editor:
 				exe_target += '-editor'
 		env = self.env
@@ -5676,7 +5786,12 @@ class DXXProgram(DXXCommon):
 		if user_settings.sdlmixer:
 			objects.extend(static_archive_construction.get_objects_arch_sdlmixer())
 			objects.extend(self.get_objects_similar_arch_sdlmixer())
-		if user_settings.opengl or user_settings.opengles:
+		if user_settings.dedicated:
+			# Dedicated builds use the software renderer sources, because
+			# the game logic still references them, but never open a window.
+			static_objects_arch = static_archive_construction.get_objects_arch_sdl
+			objects_similar_arch = lambda: ()
+		elif user_settings.opengl or user_settings.opengles:
 			env.Append(LIBS = self.platform_settings.ogllibs)
 			static_objects_arch = static_archive_construction.get_objects_arch_ogl
 			objects_similar_arch = self.get_objects_similar_arch_ogl
@@ -5894,18 +6009,8 @@ class D1XProgram(DXXProgram):
 		__get_dxx_objects_common=DXXProgram.get_objects_common, \
 		__get_dsx_objects_common=DXXCommon.create_lazy_object_states_getter((LazyObjectState(sources=(
 'd1x-rebirth/main/custom.cpp',
-'d1x-rebirth/main/movie.cpp',
 'd1x-rebirth/main/snddecom.cpp',
 ),
-	),
-	LazyObjectState(sources=(
-'d2x-rebirth/libmve/decoder8.cpp',
-'d2x-rebirth/libmve/decoder16.cpp',
-'d2x-rebirth/libmve/mve_audio.cpp',
-'d2x-rebirth/libmve/mvelib.cpp',
-'d2x-rebirth/libmve/mveplay.cpp',
-),
-		transform_target=DXXProgram._apply_target_name,
 	),
 	LazyObjectState(sources=(
 			# In Descent 1, bmread.cpp is used for both the regular
@@ -5921,10 +6026,28 @@ class D1XProgram(DXXProgram):
 ),
 		transform_target=DXXProgram._apply_target_name,
 	),
+	)),
+		__get_dsx_objects_movie=DXXCommon.create_lazy_object_states_getter((LazyObjectState(sources=(
+'d2x-rebirth/libmve/decoder8.cpp',
+'d2x-rebirth/libmve/decoder16.cpp',
+'d2x-rebirth/libmve/mve_audio.cpp',
+'d2x-rebirth/libmve/mvelib.cpp',
+'d2x-rebirth/libmve/mveplay.cpp',
+),
+		transform_target=DXXProgram._apply_target_name,
+	),
+	LazyObjectState(sources=(
+'d1x-rebirth/main/movie.cpp',
+),
+	),
 	))
 		) -> collections.abc.MutableSequence['StaticObject']:
 		value = __get_dxx_objects_common(self)
 		value.extend(__get_dsx_objects_common(self))
+		# Dedicated servers do not decode movies.  Headless movie stubs are
+		# part of the headless architecture objects.
+		if not self.user_settings.dedicated:
+			value.extend(__get_dsx_objects_movie(self))
 		return value
 
 	# for editor
@@ -5951,17 +6074,23 @@ class D2XProgram(DXXProgram):
 	def get_objects_common(self,
 		__get_dxx_objects_common=DXXProgram.get_objects_common, \
 		__get_dsx_objects_common=DXXCommon.create_lazy_object_getter((
+'d2x-rebirth/main/escort.cpp',
+'d2x-rebirth/main/gamepal.cpp',
+	)),
+		__get_dsx_objects_movie=DXXCommon.create_lazy_object_getter((
 'd2x-rebirth/libmve/decoder8.cpp',
 'd2x-rebirth/libmve/decoder16.cpp',
 'd2x-rebirth/libmve/mve_audio.cpp',
 'd2x-rebirth/libmve/mvelib.cpp',
 'd2x-rebirth/libmve/mveplay.cpp',
-'d2x-rebirth/main/escort.cpp',
-'d2x-rebirth/main/gamepal.cpp',
 'd2x-rebirth/main/movie.cpp',
 	))) -> collections.abc.MutableSequence['StaticObject']:
 		value = __get_dxx_objects_common(self)
 		value.extend(__get_dsx_objects_common(self))
+		# Dedicated servers do not decode movies.  Headless movie stubs are
+		# part of the headless architecture objects.
+		if not self.user_settings.dedicated:
+			value.extend(__get_dsx_objects_movie(self))
 		return value
 
 	# for editor

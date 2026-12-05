@@ -14,9 +14,12 @@
 
 #include <memory>
 #include <span>
+#include "dxxsconf.h"
+#if !DXX_DEDICATED
 #include "d2x-rebirth/libmve/mvelib.h"
-#include "dsx-ns.h"
 #include "physfsrwops.h"
+#endif
+#include "dsx-ns.h"
 
 namespace dsx {
 

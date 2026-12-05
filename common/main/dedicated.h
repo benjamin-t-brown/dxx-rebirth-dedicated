@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 #include <string_view>
 #include <vector>
 #include "dsx-ns.h"
@@ -11,6 +12,14 @@
 
 namespace dcx::udp_packet {
 struct vote_state_packet;
+}
+
+namespace dcx::admin {
+class match_control;
+}
+
+namespace dcx {
+struct _sockaddr;
 }
 
 namespace dsx {
@@ -59,6 +68,27 @@ bool dedicated_mapvote_take_dirty();
 /* Discard votes of players that left. */
 void dedicated_mapvote_sync_players();
 void dedicated_mapvote_notice(std::string_view text);
+
+/* Administration (similar/main/admin_rpc.cpp). */
+struct dedicated_admin_settings
+{
+	std::string socket_path;	// Unix domain socket for the JSON-RPC control server
+	uint16_t port = 0;	// loopback TCP port for the same server; 0 disables
+	std::string password;	// plain text or "sha256:<hex>"; empty disables /admin login
+	std::string state_dir;	// directory that holds bans.json
+};
+/* Throws std::runtime_error when the listeners or bans.json cannot be set up. */
+void dedicated_admin_start(const dedicated_admin_settings &, ::dcx::admin::match_control &);
+void dedicated_admin_poll();
+void dedicated_admin_stop();
+/* True if the sender's address is banned; the packet must be dropped. */
+bool dedicated_admin_ingress_banned(const ::dcx::_sockaddr &);
+bool dedicated_admin_is_muted(unsigned pnum);
+/* Handle a /admin chat line from a player.  The line is never relayed. */
+void dedicated_admin_chat(unsigned pnum, std::string_view text);
+void dedicated_admin_event(std::string_view type, std::string_view message);
+/* net_udp.cpp: move a player to a team and tell everyone.  False if not a team game. */
+bool dedicated_udp_set_team(unsigned pnum, bool red);
 #endif
 
 }

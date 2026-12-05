@@ -28,6 +28,7 @@
 #include <unistd.h>
 #endif
 
+#include "admin_rpc.h"
 #include "args.h"
 #include "bm.h"
 #include "config.h"
@@ -75,7 +76,45 @@ struct server_config
 	uint16_t udp_port = UDP_PORT_DEFAULT;
 	bool shareware = true;
 	std::string admin_socket;
+	std::string admin_rpc_socket;
+	uint16_t admin_rpc_port = 0;
+	std::string admin_password;
+	std::string state_dir;
 };
+
+std::optional<network_game_type> mode_from_name(const std::string_view mode)
+{
+	if (mode == "anarchy")
+		return network_game_type::anarchy;
+	if (mode == "team_anarchy")
+		return network_game_type::team_anarchy;
+	if (mode == "robot_anarchy")
+		return network_game_type::robot_anarchy;
+	if (mode == "cooperative")
+		return network_game_type::cooperative;
+	if (mode == "bounty")
+		return network_game_type::bounty;
+#if DXX_BUILD_DESCENT == 2
+	if (mode == "capture_flag")
+		return network_game_type::capture_flag;
+#endif
+	return std::nullopt;
+}
+
+const char *mode_name(const network_game_type mode)
+{
+	switch (mode)
+	{
+		case network_game_type::team_anarchy: return "team_anarchy";
+		case network_game_type::robot_anarchy: return "robot_anarchy";
+		case network_game_type::cooperative: return "cooperative";
+		case network_game_type::bounty: return "bounty";
+#if DXX_BUILD_DESCENT == 2
+		case network_game_type::capture_flag: return "capture_flag";
+#endif
+		default: return "anarchy";
+	}
+}
 
 server_config read_config(const std::string &path)
 {
@@ -123,19 +162,9 @@ server_config read_config(const std::string &path)
 		throw std::runtime_error("game_name must be 1 to " + std::to_string(NETGAME_NAME_LEN) + " printable ASCII characters");
 
 	const auto mode = string_value("mode", "anarchy");
-	if (mode == "team_anarchy")
-		config.mode = network_game_type::team_anarchy;
-	else if (mode == "robot_anarchy")
-		config.mode = network_game_type::robot_anarchy;
-	else if (mode == "cooperative")
-		config.mode = network_game_type::cooperative;
-	else if (mode == "bounty")
-		config.mode = network_game_type::bounty;
-#if DXX_BUILD_DESCENT == 2
-	else if (mode == "capture_flag")
-		config.mode = network_game_type::capture_flag;
-#endif
-	else if (mode != "anarchy")
+	if (const auto parsed = mode_from_name(mode))
+		config.mode = *parsed;
+	else
 		throw std::runtime_error("Unsupported server mode " + mode);
 
 	const auto data_mode = string_value("data_mode", "shareware");
@@ -163,6 +192,10 @@ server_config read_config(const std::string &path)
 	}
 	config.udp_port = static_cast<uint16_t>(unsigned_value("udp_port", config.udp_port, 1, UINT16_MAX));
 	config.admin_socket = string_value("admin_socket_path", {});
+	config.admin_rpc_socket = string_value("admin_rpc_socket", {});
+	config.admin_rpc_port = static_cast<uint16_t>(unsigned_value("admin_rpc_port", 0, 0, UINT16_MAX));
+	config.admin_password = string_value("admin_password", {});
+	config.state_dir = string_value("state_dir", {});
 	if (root.isMember("mission_pool"))
 	{
 		const auto &pool = root["mission_pool"];
@@ -474,7 +507,313 @@ udp_packet::vote_state_packet make_vote_packet(const ::dcx::mapvote::controller 
 	return packet;
 }
 
-void run_matches(const server_config &config, const std::vector<rotation_level> &rotation, const admin_socket &admin)
+namespace admin = ::dcx::admin;
+using json_value = admin::json::value;
+
+/* Match flow for the admin interfaces.  Requests from the control socket and
+ * /admin chat are recorded here and acted on by run_matches at a safe point.
+ */
+class match_controller final : public admin::match_control
+{
+public:
+	struct force_request
+	{
+		std::optional<std::size_t> target;	// none: end the level and let the rotation choose
+	};
+
+	match_controller(server_config &c, const std::vector<rotation_level> &levels) :
+		config(c), all(levels), started(clock::now())
+	{
+		active.resize(all.size());
+		for (std::size_t i = 0; i < all.size(); ++i)
+			active[i] = i;
+	}
+
+	server_config &config;
+	const std::vector<rotation_level> &all;
+	std::vector<std::size_t> active;	// the rotation: indices into `all`
+	std::size_t current = 0;
+	dedicated_match_state match_state = dedicated_match_state::loading_mission;
+
+	std::optional<force_request> take_forced() { return std::exchange(forced, std::nullopt); }
+	std::optional<std::size_t> take_queued() { return std::exchange(queued, std::nullopt); }
+	std::optional<network_game_type> take_pending_mode() { return std::exchange(pending_mode, std::nullopt); }
+
+	/* The level after `index` in the active rotation. */
+	std::size_t advance(const std::size_t index) const
+	{
+		const auto i = std::ranges::find(active, index);
+		if (i == active.end())
+			return active.front();
+		return active[(static_cast<std::size_t>(i - active.begin()) + 1) % active.size()];
+	}
+
+	json_value status() override
+	{
+		auto o = json_value::make_object();
+		const auto &level = all[current];
+		o.set("name", config.name);
+		o.set("game", DXX_BUILD_DESCENT == 1 ? "d1x" : "d2x");
+		o.set("protocol", 17);
+		o.set("mode", mode_name(config.mode));
+		o.set("state", state_name());
+		o.set("mission", level.slug);
+		o.set("title", level.title);
+		o.set("level", level.level);
+		o.set("players", dedicated_udp_match_player_count());
+		o.set("max_players", config.max_players);
+		o.set("udp_port", config.udp_port);
+		o.set("uptime_sec", static_cast<int64_t>(std::chrono::duration_cast<std::chrono::seconds>(clock::now() - started).count()));
+		o.set("queued_next", queued ? level_json(*queued) : json_value());
+		return o;
+	}
+
+	json_value maps() override
+	{
+		auto list = json_value::make_array();
+		for (std::size_t i = 0; i < all.size(); ++i)
+		{
+			if (i && all[i - 1].slug == all[i].slug)
+				continue;
+			auto o = json_value::make_object();
+			auto levels = json_value::make_array();
+			for (const auto &l : all)
+				if (l.slug == all[i].slug)
+					levels.push_back(l.level);
+			o.set("slug", all[i].slug);
+			o.set("title", all[i].title);
+			o.set("levels", std::move(levels));
+			list.push_back(std::move(o));
+		}
+		return list;
+	}
+
+	json_value rotation() override
+	{
+		auto list = json_value::make_array();
+		for (std::size_t i = 0; i < active.size(); ++i)
+		{
+			auto o = level_json(active[i]);
+			o.set("index", i);
+			o.set("current", active[i] == current);
+			list.push_back(std::move(o));
+		}
+		return list;
+	}
+
+	json_value rules() override
+	{
+		auto o = json_value::make_object();
+		const auto &mv = dedicated_mapvote().settings();
+		o.set("game_name", config.name);
+		o.set("mode", mode_name(config.mode));
+		o.set("data_mode", config.shareware ? "shareware" : "retail");
+		o.set("max_players", config.max_players);
+		o.set("pps", config.pps);
+		o.set("playtime_seconds", config.playtime);
+		o.set("kill_goal", config.kill_goal);
+		o.set("intermission_seconds", config.intermission);
+		o.set("vote_seconds", config.vote_time);
+		o.set("vote_options_count", mv.vote_options_count);
+		o.set("exclude_recent_maps", mv.exclude_recent_maps);
+		o.set("rtv_threshold", mv.rtv_threshold);
+		o.set("early_lock_threshold", mv.early_lock_threshold);
+		o.set("allow_extend_current", mv.allow_extend_current);
+		return o;
+	}
+
+	json_value vote_status() override
+	{
+		auto o = json_value::make_object();
+		auto &mv = dedicated_mapvote();
+		const char *phase = "idle";
+		if (mv.current_phase() == ::dcx::mapvote::phase::voting)
+			phase = "voting";
+		else if (mv.current_phase() == ::dcx::mapvote::phase::decided)
+			phase = "decided";
+		o.set("phase", phase);
+		auto ballot = json_value::make_array();
+		const auto counts = mv.tally();
+		for (std::size_t i = 0; i < mv.ballot().size(); ++i)
+		{
+			const auto &entry = mv.ballot()[i];
+			auto b = json_value::make_object();
+			b.set("option", i + 1);
+			b.set("slug", entry.map.slug);
+			b.set("title", entry.map.title);
+			b.set("level", entry.map.levelnum);
+			b.set("votes", counts[i]);
+			ballot.push_back(std::move(b));
+		}
+		o.set("ballot", std::move(ballot));
+		const auto eligible = dedicated_udp_match_player_count();
+		o.set("rtv_count", mv.rtv_count());
+		o.set("rtv_needed", mv.rtv_needed(eligible));
+		auto recent = json_value::make_array();
+		for (const auto &slug : mv.recent())
+			recent.push_back(slug);
+		o.set("recent", std::move(recent));
+		return o;
+	}
+
+	admin::result switch_map(const std::string &slug, const int level, const std::optional<std::string> &mode) override
+	{
+		const auto index = find_level(slug, level);
+		if (!index)
+			return admin::result::fail("no level " + std::to_string(level) + " in mission " + slug);
+		std::optional<network_game_type> new_mode;
+		if (mode)
+		{
+			new_mode = mode_from_name(*mode);
+			if (!new_mode)
+				return admin::result::fail("mode " + *mode + " is not supported by this game");
+			if (*new_mode != config.mode && (*new_mode == network_game_type::cooperative || config.mode == network_game_type::cooperative))
+				return admin::result::fail("switching to or from cooperative requires a restart");
+			if (*new_mode == config.mode)
+				new_mode.reset();
+		}
+		pending_mode = new_mode;
+		forced = force_request{*index};
+		return admin::result::success(level_json(*index));
+	}
+
+	admin::result queue_next_map(const std::string &slug, const int level) override
+	{
+		const auto index = find_level(slug, level);
+		if (!index)
+			return admin::result::fail("no level " + std::to_string(level) + " in mission " + slug);
+		queued = *index;
+		return admin::result::success(level_json(*index));
+	}
+
+	admin::result set_rotation(const std::vector<admin::rotation_spec> &list) override
+	{
+		if (dedicated_mapvote().current_phase() == ::dcx::mapvote::phase::voting)
+			return admin::result::fail("a map vote is open; try again when it ends");
+		std::vector<std::size_t> indices;
+		for (const auto &spec : list)
+		{
+			const auto index = spec.level ? find_level(spec.slug, *spec.level) : find_mission(spec.slug);
+			if (!index)
+				return admin::result::fail("unknown mission or level: " + spec.slug);
+			indices.push_back(*index);
+		}
+		active = std::move(indices);
+		std::vector<rotation_level> levels;
+		for (const auto i : active)
+			levels.push_back(all[i]);
+		dedicated_mapvote_configure(config.mapvote, make_vote_pool(levels),
+			static_cast<uint32_t>(clock::now().time_since_epoch().count()));
+		dedicated_mapvote().note_map_played(all[current].slug);
+		return admin::result::success(rotation());
+	}
+
+	admin::result restart_level() override
+	{
+		forced = force_request{current};
+		pending_mode.reset();
+		return admin::result::success();
+	}
+
+	admin::result end_level() override
+	{
+		forced = force_request{std::nullopt};
+		pending_mode.reset();
+		return admin::result::success();
+	}
+
+	admin::result set_rules(const json_value &patch) override
+	{
+		auto next = config;
+		for (const auto &[key, v] : patch.as_object())
+		{
+			const auto integer = [&] { return static_cast<unsigned>(v.as_integer()); };
+			if (key == "game_name")
+			{
+				if (!udp_packet::valid_display_text(v.as_string(), NETGAME_NAME_LEN))
+					return admin::result::fail("game_name must be 1 to " + std::to_string(NETGAME_NAME_LEN) + " printable ASCII characters");
+				next.name = v.as_string();
+			}
+			else if (key == "max_players")
+			{
+				if (integer() > MAX_PLAYABLE_PLAYERS)
+					return admin::result::fail("max_players must be at most " + std::to_string(MAX_PLAYABLE_PLAYERS));
+				next.max_players = integer();
+			}
+			else if (key == "playtime_seconds")
+			{
+				if (integer() > std::numeric_limits<fix>::max() / F1_0)
+					return admin::result::fail("playtime_seconds is too large");
+				next.playtime = integer();
+			}
+			else if (key == "kill_goal")
+				next.kill_goal = integer();
+			else if (key == "intermission_seconds")
+				next.intermission = integer();
+			else if (key == "vote_seconds")
+				next.vote_time = next.mapvote.intermission_vote_sec = integer();
+			else if (key == "vote_options_count")
+				next.mapvote.vote_options_count = integer();
+			else if (key == "rtv_threshold")
+				next.mapvote.rtv_threshold = v.as_number();
+			else if (key == "early_lock_threshold")
+				next.mapvote.early_lock_threshold = v.as_number();
+			else if (key == "allow_extend_current")
+				next.mapvote.allow_extend_current = v.as_bool();
+		}
+		config = std::move(next);
+		Netgame.game_name.copy_if(config.name.c_str(), config.name.size() + 1);
+		Netgame.max_numplayers = config.max_players + 1;
+		Netgame.PlayTimeAllowed = d_time_fix{i2f(config.playtime)};
+		Netgame.KillGoal = config.kill_goal % 5 == 0 ? config.kill_goal / 5 : 0;
+		dedicated_mapvote().set_config(config.mapvote);
+		return admin::result::success(rules());
+	}
+
+private:
+	clock::time_point started;
+	std::optional<force_request> forced;
+	std::optional<std::size_t> queued;
+	std::optional<network_game_type> pending_mode;
+
+	const char *state_name() const
+	{
+		switch (match_state)
+		{
+			case dedicated_match_state::waiting_for_players: return "waiting_for_players";
+			case dedicated_match_state::playing: return "playing";
+			case dedicated_match_state::intermission: return "intermission";
+			default: return "loading";
+		}
+	}
+
+	json_value level_json(const std::size_t index) const
+	{
+		auto o = json_value::make_object();
+		o.set("slug", all[index].slug);
+		o.set("title", all[index].title);
+		o.set("level", all[index].level);
+		return o;
+	}
+
+	std::optional<std::size_t> find_level(const std::string &slug, const int level) const
+	{
+		for (std::size_t i = 0; i < all.size(); ++i)
+			if (!d_stricmp(all[i].slug.c_str(), slug.c_str()) && all[i].level == level)
+				return i;
+		return std::nullopt;
+	}
+
+	std::optional<std::size_t> find_mission(const std::string &slug) const
+	{
+		for (std::size_t i = 0; i < all.size(); ++i)
+			if (!d_stricmp(all[i].slug.c_str(), slug.c_str()))
+				return i;
+		return std::nullopt;
+	}
+};
+
+void run_matches(server_config &config, const std::vector<rotation_level> &rotation, const admin_socket &admin, match_controller &control)
 {
 	auto state = dedicated_match_state::loading_mission;
 	std::size_t current = 0;
@@ -484,7 +823,7 @@ void run_matches(const server_config &config, const std::vector<rotation_level> 
 	auto intermission_end = last_frame;
 	auto last_vote_update = last_frame;
 	auto &mapvote = dedicated_mapvote();
-	const bool voting_enabled = config.vote_time && (mapvote.pool().size() > 1 || config.mapvote.allow_extend_current);
+	const auto voting_enabled = [&] { return config.vote_time && (mapvote.pool().size() > 1 || mapvote.settings().allow_extend_current); };
 
 	const auto finish_vote = [&] {
 		const auto result = mapvote.resolve();
@@ -507,7 +846,14 @@ void run_matches(const server_config &config, const std::vector<rotation_level> 
 		if (state == dedicated_match_state::loading_mission)
 		{
 			current = next;
+			control.current = current;
+			if (const auto mode = control.take_pending_mode())
+			{
+				config.mode = *mode;
+				Netgame.gamemode = *mode;
+			}
 			load_rotation_level(rotation[current]);
+			dedicated_admin_event("map", "loaded " + rotation[current].slug + " level " + std::to_string(rotation[current].level));
 			mapvote.note_map_played(rotation[current].slug);
 			mapvote.reset();
 			(void)dedicated_mapvote_take_rtv();
@@ -523,8 +869,15 @@ void run_matches(const server_config &config, const std::vector<rotation_level> 
 		if (stop_requested)
 			break;
 		dedicated_udp_pump();
+		control.match_state = state;
+		dedicated_admin_poll();
 		const auto now = clock::now();
-		const auto admin_action = admin.read_command();
+		auto admin_action = admin.read_command();
+		// A switch, restart, or end-level request from the control socket or /admin chat.
+		const auto forced = control.take_forced();
+		if (forced)
+			admin_action = admin_command::next;
+		const bool was_intermission = state == dedicated_match_state::intermission;
 		const auto playing_count = dedicated_udp_match_player_count();
 
 		if (state != dedicated_match_state::intermission && now - last_announcement >= 500ms)
@@ -560,7 +913,7 @@ void run_matches(const server_config &config, const std::vector<rotation_level> 
 				end_reason = "level complete";
 			else if (dedicated_mapvote_take_rtv())
 				end_reason = "rtv";
-			else if (voting_enabled && admin_action == admin_command::vote)
+			else if (voting_enabled() && admin_action == admin_command::vote)
 				end_reason = "admin vote";
 		}
 		if (admin_action == admin_command::next && state != dedicated_match_state::intermission)
@@ -574,9 +927,18 @@ void run_matches(const server_config &config, const std::vector<rotation_level> 
 			multi::udp::dispatch->send_endlevel_packet();
 			std::printf("Intermission (%s)\n", end_reason);
 
-			next = (current + 1) % rotation.size();
+			bool preset_next = true;
+			if (forced && forced->target)
+				next = *forced->target;
+			else if (const auto queued = control.take_queued())
+				next = *queued;
+			else
+			{
+				next = control.advance(current);
+				preset_next = false;
+			}
 			auto intermission_seconds = config.intermission;
-			if (voting_enabled && playing_count && admin_action != admin_command::next)
+			if (voting_enabled() && playing_count && admin_action != admin_command::next && !preset_next)
 			{
 				intermission_seconds = std::max(intermission_seconds, config.vote_time);
 				dedicated_udp_reset_votes();
@@ -592,6 +954,24 @@ void run_matches(const server_config &config, const std::vector<rotation_level> 
 		if (state == dedicated_match_state::intermission)
 		{
 			bool done = now >= intermission_end;
+			if (forced && was_intermission)
+			{
+				// An admin overrides the vote and the remaining intermission time.
+				if (mapvote.current_phase() == ::dcx::mapvote::phase::voting)
+				{
+					if (forced->target)
+					{
+						net_udp_send_vote_state(make_vote_packet(mapvote, udp_packet::vote_phase::failed, 0));
+						dedicated_udp_reset_votes();
+						mapvote.reset();
+					}
+					else
+						finish_vote();
+				}
+				if (forced->target)
+					next = *forced->target;
+				done = true;
+			}
 			if (mapvote.current_phase() == ::dcx::mapvote::phase::voting)
 			{
 				dedicated_mapvote_sync_players();
@@ -697,7 +1077,19 @@ int run_dedicated_server(char *base_hog)
 		Netgame.team_vector = 0xaa;
 		GameUniqueState.Difficulty_level = Netgame.difficulty;
 
-		run_matches(config, rotation, admin);
+		match_controller control(config, rotation);
+		::dsx::dedicated_admin_settings admin_settings;
+		admin_settings.socket_path = config.admin_rpc_socket;
+		admin_settings.port = config.admin_rpc_port;
+		admin_settings.password = config.admin_password;
+		admin_settings.state_dir = config.state_dir;
+		dedicated_admin_start(admin_settings, control);
+		struct admin_cleanup
+		{
+			~admin_cleanup() { dedicated_admin_stop(); }
+		} admin_guard;
+
+		run_matches(config, rotation, admin, control);
 		std::puts("Dedicated server shutting down");
 		return EXIT_SUCCESS;
 	}

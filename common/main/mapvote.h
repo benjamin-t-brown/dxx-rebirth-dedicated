@@ -151,6 +151,12 @@ public:
 	}
 
 	const config &settings() const { return cfg; }
+	/* Change the rules between votes (admin set_rules). */
+	void set_config(config c)
+	{
+		cfg = std::move(c);
+		cfg.vote_options_count = std::clamp(cfg.vote_options_count, 1u, max_ballot_options);
+	}
 	const std::vector<map_entry> &pool() const { return map_pool; }
 	phase current_phase() const { return state; }
 	const std::vector<ballot_entry> &ballot() const { return options; }

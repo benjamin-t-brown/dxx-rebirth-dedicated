@@ -2257,10 +2257,114 @@
         "rationale": "Admin commands and auth handling need smart review to ensure zero credential leaks or command-injection flaws."
       },
       "max_attempts": 3,
-      "status": "pending",
-      "attempts": 0,
+      "status": "done",
+      "attempts": 1,
       "blocked_reason": null,
-      "history": []
+      "history": [
+        {
+          "attempt": 1,
+          "started_at": "2026-12-05T07:31:27Z",
+          "finished_at": "2026-12-05T07:49:41Z",
+          "log_dir": "C:/progs/dxx-rebirth-dedicated/orchestrator/runs/P2-04/attempt_1",
+          "implementor": {
+            "runner": "claude",
+            "model": "sonnet",
+            "tier": "competent",
+            "exit_code": 0,
+            "duration_sec": 996.63,
+            "status": "DONE",
+            "summary": "Implemented the P2-04 admin surface for dxx-dedicated on D1X and D2X together. All three required builds and the unit tests pass, and I ran live checks against both servers with the shareware data. Live /admin chat with a real game client was not exercised; that path is covered by unit tests only.\n\n- **Core** (`common/main/admin_rpc.h`, header-only, no jsoncpp dependency): strict JSON codec; IPv4/IPv6/CIDR parsing; `banlist` with expiry and an atomic `bans.json` save; constant-time credential check (plain or `sha256:<hex>`) with per-client exponential lockout; `/admin` parsing and redaction; JSON-RPC dispatcher with strict validation; chat command executor; bounded event log.\n- **JSON-RPC methods**: all 8 read methods and all 12 mutation methods from the spec.\n- **Server glue** (`similar/main/admin_rpc.cpp`): non-blocking newline-delimited JSON-RPC over a Unix socket (mode 0600) and/or 127.0.0.1 TCP (the Windows path); player control (list, resolve by slot or name, kick, move team, mute by IP, say, ban enforcement); join/leave events; ban check on incoming packets.\n- **`net_udp.cpp` hooks**: banned IPs are dropped at packet ingress (only a join request gets a kick reply). `/admin` lines, including addressed ones like `name: /admin ...`, are consumed before relay, so passwords never reach other players. Muted players' chat is dropped. Added `dedicated_udp_set_team`.\n- **`dedicated.cpp`**: new config keys `admin_rpc_socket`, `admin_rpc_port`, `admin_password`, `state_dir`; a `match_controller` implementing `switch_map` (with optional mode), `queue_next_map`, `set_rotation`, `restart_level`, `end_level` and `set_rules`. The main loop applies these as an intermission then a mission load, and overrides any open vote. Switching to or from cooperative mode at runtime is rejected.\n- **Small edits elsewhere**: `mapvote.h` gained `set_config`; `dedicated.h` has the new declarations; `SConstruct` registers the new source and the `test-admin-rpc` test.\n- **Tests** (`common/unittest/admin_rpc.cpp`, 11 cases): JSON strictness, IP/CIDR parsing, banlist matching/expiry/persistence, credentials and lockout, `/admin` parsing and credential redaction, the chat flow, and RPC dispatch for reads, errors and mutations.\n- **Live checks**: against the D1X server over loopback, `status`, `rotation`, `rules`, `ban`, `bans`, `vote_status`, `switch_map`, `set_rules`, `recent_events`, `unban` and a garbage line all behaved correctly. `switch_map` triggered an intermission and loaded level 3, and `bans.json` persisted. The D2X server also answered `status` and `ban`.\n\nChat messages are capped at 35 characters, so the `/admin login` password must be short enough to fit.",
+            "files_changed": [
+              "common/main/admin_rpc.h",
+              "similar/main/admin_rpc.cpp",
+              "common/unittest/admin_rpc.cpp",
+              "similar/main/dedicated.cpp",
+              "similar/main/net_udp.cpp",
+              "common/main/dedicated.h",
+              "common/main/mapvote.h",
+              "SConstruct"
+            ],
+            "checks_run": [
+              {
+                "command": "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres dedicated=1 lto=0 builddir=build-dedicated",
+                "passed": true,
+                "notes": "Both d1x-dedicated.exe and d2x-dedicated.exe build with no warnings (-Werror=unused)."
+              },
+              {
+                "command": "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0",
+                "passed": true,
+                "notes": "Interactive D1X/D2X clients build; the DXX_DEDICATED=0 path compiles."
+              },
+              {
+                "command": "scons -j8 CHOST=x86_64-w64-mingw32 RC=windres sdl2=1 lto=0 register_runtime_test_link_targets=1 check",
+                "passed": true,
+                "notes": "Exit 0; 23 test binaries all report 'No errors detected', including the new test-admin-rpc with 11 cases."
+              },
+              {
+                "command": "d1x-dedicated.exe / d2x-dedicated.exe -hogdir shareware-data/dN -server-config <cfg with admin_rpc_port> plus a Python JSON-RPC client",
+                "passed": true,
+                "notes": "Live JSON-RPC checks on both servers; switch_map loaded D1 level 3; bans persisted to bans.json and unban cleared the file. Live /admin chat with a real client was not exercised."
+              }
+            ],
+            "blocked_reason": null,
+            "error": null
+          },
+          "reviewer": {
+            "runner": "claude",
+            "model": "sonnet",
+            "tier": "smart",
+            "exit_code": 0,
+            "duration_sec": 97.08,
+            "verdict": "APPROVE",
+            "summary": "All three verification builds exit 0, and the new test-admin-rpc passes. The 23 test binaries each print \"No errors detected\". I read the full diff and ran live JSON-RPC checks against the D1X server with the shareware data. There are no critical or major defects. Minor caveats: a real-client /admin chat session and the packet-ingress ban drop were not run live, and the loopback TCP control port has no authentication.",
+            "acceptance_checks": [
+              {
+                "criterion": "JSON-RPC admin socket exposes all listed read and mutation methods with strict input validation",
+                "passed": true,
+                "evidence": "`rpc_dispatcher::call` in common/main/admin_rpc.h handles all 8 read methods (status, players, maps, rotation, rules, bans, vote_status, recent_events) and all 12 mutation methods (switch_map, queue_next_map, set_rotation, restart_level, end_level, kick, ban, unban, move_team, mute, set_rules, say). Each method rejects unexpected parameters and checks types and ranges: slug charset, level 1..255, duration range, mode whitelist, team blue/red, and a rules-patch whitelist. The strict JSON parser rejects duplicate keys, depth over 24, bad escapes and lines over 16 KB. Live run against d1x-dedicated.exe on 127.0.0.1:47123: status OK; ban /24 OK; ban 0.0.0.0/0 refused; negative duration returned -32602; slug '../x' returned -32602; garbage line returned -32700. The server glue in similar/main/admin_rpc.cpp is a non-blocking server with a 0600 Unix socket and a loopback TCP listener, a client cap, an idle timeout and an output cap."
+              },
+              {
+                "criterion": "Bans persist to bans.json, support temporary and permanent durations, and block banned IPs at ingress",
+                "passed": true,
+                "evidence": "The `banlist` class handles IPv4, IPv6 and CIDR, and `parse_range` rejects /0. `expires` of 0 means permanent. `purge` and `deserialize` drop expired entries, and `save_file` writes through a temp file and renames. The live ban run wrote {\"version\":1,\"bans\":[{\"ip\":\"10.1.2.0/24\",...,\"expires\":...}]} to the state_dir. In net_udp.cpp, `net_udp_process_packet` calls `dedicated_admin_ingress_banned(sender_addr)` before the packet switch and drops the packet; only upid::request gets a kick reply. IPv4-mapped IPv6 senders are normalized to the same 16-byte form. The ingress drop itself was not exercised with a live client."
+              },
+              {
+                "criterion": "In-game /admin login and commands are stripped before chat relay (passwords never broadcast) and brute-force rate-limited",
+                "passed": true,
+                "evidence": "net_udp_route_mdata checks `is_admin_chat` on MULTI_MESSAGE from clients and calls `dedicated_admin_chat`, then `continue`s before anything is added to the routed buffers. That covers the server's own display and addressed lines such as 'name: /admin ...'. `detail::admin_body` mirrors `multi_chat_addressee` (': ' at index 1..8, CALLSIGN_LEN being 8), so addressed lines are caught too. Replies go only to the sender through `notify`. Credentials are compared by SHA-256 of both sides with `constant_time_equal` (plain or sha256:hex secret). `login_guard` applies per-client (IP) exponential lockout, 2^N seconds capped at 300, and refuses attempts during lockout without checking the password. Passwords are not written to the event log; the unit test checks this. Muted players' chat is also dropped. A real-client chat session was not run."
+              },
+              {
+                "criterion": "Unit tests cover banlist expiry/matching, JSON-RPC commands, /admin parsing; all builds and tests pass",
+                "passed": true,
+                "evidence": "common/unittest/admin_rpc.cpp has 11 cases: json_roundtrip_and_strictness, ip_parsing_and_ranges, banlist_matching_and_expiry, banlist_persistence, credentials_and_login_guard, admin_chat_parsing, chat_admin_flow, rpc_dispatch_reads/errors/mutations and event_log_is_bounded. Verification runs: `scons ... dedicated=1 lto=0 builddir=build-dedicated` exit 0 (d1x and d2x dedicated exes exist); `scons ... sdl2=1 lto=0` exit 0; `scons ... register_runtime_test_link_targets=1 check` exit 0 with 23 'No errors detected' blocks, including test-admin-rpc built from admin_rpc.o. Some scons targets reported 'up to date' because the implementor had already built them."
+              }
+            ],
+            "issues": [
+              {
+                "severity": "minor",
+                "file": "similar/main/admin_rpc.cpp",
+                "description": "The loopback TCP control port (the only option on Windows) has no authentication, so any local process or user can use all admin methods. The Unix socket is protected by mode 0600. This matches the spec's 'localhost loopback' wording.",
+                "required_fix": "Optional hardening: document the trust model, or add an optional shared-secret `auth` handshake for the TCP listener."
+              },
+              {
+                "severity": "minor",
+                "file": "similar/main/admin_rpc.cpp",
+                "description": "Admin session cleanup happens in `track_players`, which runs once per main-loop poll. A slot vacated and refilled by a player at the same IP between two polls would keep that slot's admin session. The window is tiny, and the session is also bound to the client's IP.",
+                "required_fix": "Optional: drop the session on the join/leave hook in the server, not only on poll."
+              },
+              {
+                "severity": "minor",
+                "file": "common/main/admin_rpc.h",
+                "description": "The game's 35-character chat cap means long passwords cannot be entered with /admin login. The implementor noted this in the report.",
+                "required_fix": "Optional: document the cap in the config comments, or recommend short chat passwords or sha256 secrets."
+              }
+            ],
+            "blocked_reason": null,
+            "error": null
+          }
+        }
+      ],
+      "total_duration_sec": 1094.22
     }
   ]
 }

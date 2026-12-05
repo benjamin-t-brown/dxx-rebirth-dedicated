@@ -40,6 +40,9 @@
 #include "net_udp_v17.h"
 #include "sha256.h"
 #include "mapvote.h"
+#if DXX_DEDICATED
+#include "admin_rpc.h"
+#endif
 #include "multi_authorize.h"
 #include "game.h"
 #include "gauges.h"
@@ -3803,6 +3806,19 @@ void dedicated_udp_set_vote_choice(const unsigned pnum, const uint8_t choice)
 	if (pnum < UDP_vote_choice.size())
 		UDP_vote_choice[pnum] = choice;
 }
+
+bool dedicated_udp_set_team(const unsigned pnum, const bool red)
+{
+	if (!+(Game_mode & GM_TEAM) || pnum < 1 || pnum >= N_players)
+		return false;
+	const auto bit = multi_team_bit(pnum, true);
+	if (red)
+		Netgame.team_vector |= bit;
+	else
+		Netgame.team_vector &= static_cast<ubyte>(~bit);
+	net_udp_send_netgame_update();
+	return true;
+}
 #endif
 
 void net_udp_send_server_notice(const udp_packet::server_notice_packet &packet)
@@ -3829,6 +3845,15 @@ static void net_udp_process_packet(const d_level_shared_robot_info_state &LevelS
 		con_printf(CON_DEBUG, "unknown packet type received - type %i", dcmd);
 		return;
 	}
+#if DXX_DEDICATED
+	// Banned addresses get nothing, except that a join attempt is told why it was refused.
+	if (dedicated_admin_ingress_banned(sender_addr))
+	{
+		if (*cmd == upid::request)
+			multi::udp::dispatch->kick_player(sender_addr, kick_player_reason::kicked);
+		return;
+	}
+#endif
 	switch (*cmd)
 	{
 		case upid::version_deny:
@@ -6348,12 +6373,23 @@ void net_udp_route_mdata(const d_level_shared_robot_info_state &robot_state, std
 			std::array<char, MAX_MESSAGE_LEN + 1> message;
 			copy_multiplayer_display_text(command->bytes.subspan(2), message);
 			chat_recipients = multi_chat_recipients(multi_chat_addressee(message.data()), origin);
+#if DXX_DEDICATED
+			// /admin lines (including their passwords) are handled here and never relayed,
+			// not even to the server's own chat display or to an addressed player.
+			if (from_client && ::dcx::admin::is_admin_chat(message.data()))
+			{
+				dedicated_admin_chat(origin, message.data());
+				continue;
+			}
 			// The dedicated server consumes map vote commands instead of relaying them.
-			if (DXX_DEDICATED && mapvote::is_vote_command(message.data()))
+			if (mapvote::is_vote_command(message.data()))
 			{
 				chat_recipients.reset();
 				chat_recipients.set(Player_num);
 			}
+			else if (from_client && dedicated_admin_is_muted(origin))
+				continue;
+#endif
 		}
 
 		for (unsigned i = 0; i < N_players; ++i)

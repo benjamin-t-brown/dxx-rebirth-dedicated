@@ -5080,6 +5080,7 @@ class DXXArchive(DXXCommon):
 		RuntimeTest('test-net-udp-v17-d2x', ('common/unittest/net_udp_v17.cpp',), descent=2),
 		RuntimeTest('test-net-smooth', ('common/unittest/net_smooth.cpp',)),
 		RuntimeTest('test-mapvote', ('common/unittest/mapvote.cpp',)),
+		RuntimeTest('test-admin-rpc', ('common/unittest/admin_rpc.cpp',)),
 		RuntimeTest('test-ntstring', (
 			'common/unittest/ntstring.cpp',
 			)),
@@ -5675,6 +5676,7 @@ class DXXProgram(DXXCommon):
 		__get_objects_dedicated=DXXCommon.create_lazy_object_states_getter((LazyObjectState(sources=(
 'similar/main/dedicated.cpp',
 'similar/main/mapvote.cpp',
+'similar/main/admin_rpc.cpp',
 ),
 		transform_target=_apply_target_name,
 	),
